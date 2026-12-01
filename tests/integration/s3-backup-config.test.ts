@@ -235,6 +235,7 @@ describe("S3 备份目标配置 API", () => {
     };
     await request(runtime.app).get("/api/platform/backups/targets").expect(401);
     await request(runtime.app).get("/api/platform/backups/encryption").expect(401);
+    await request(runtime.app).post("/api/platform/backups/download").expect(401);
     await writer.agent.get("/api/platform/backups/targets").expect(403);
     await writer.agent.get("/api/platform/backups/runs").expect(403);
     await writer.agent.get("/api/platform/backups/encryption").expect(403);
@@ -243,10 +244,22 @@ describe("S3 备份目标配置 API", () => {
     await writer.agent.post("/api/platform/backups/encryption/confirm").set("X-CSRF-Token", writer.csrfToken)
       .send({ confirmationToken: "a".repeat(43) }).expect(403);
     await writer.agent.post("/api/platform/backups/run").set("X-CSRF-Token", writer.csrfToken).send({}).expect(403);
+    await writer.agent.post("/api/platform/backups/download").set("X-CSRF-Token", writer.csrfToken).expect(403);
     await admin.agent.post("/api/platform/backups/targets").send(body).expect(403);
     await admin.agent.post("/api/platform/backups/encryption").send({ enabled: true }).expect(403);
     await admin.agent.post("/api/platform/backups/encryption/confirm").send({ confirmationToken: "a".repeat(43) }).expect(403);
     await admin.agent.post("/api/platform/backups/run").send({}).expect(403);
+    await admin.agent.post("/api/platform/backups/download").expect(403);
+    await admin.agent.post("/api/platform/backups/download")
+      .set("X-CSRF-Token", admin.csrfToken).set("Origin", "https://foreign.example").expect(403);
+    await admin.agent.post("/api/platform/backups/download")
+      .set("X-CSRF-Token", admin.csrfToken).send({ path: "../novel.db" }).expect(400);
+    await admin.agent.post("/api/platform/backups/download")
+      .set("X-CSRF-Token", admin.csrfToken)
+      .expect(200)
+      .expect("Content-Type", "application/zip")
+      .expect("Cache-Control", "no-store")
+      .expect("Content-Disposition", /^attachment; filename="scriverse-backup-.+\.zip"$/u);
     await admin.agent.post("/api/platform/backups/targets").set("X-CSRF-Token", admin.csrfToken).send(body).expect(201);
     const encryption = await admin.agent.post("/api/platform/backups/encryption")
       .set("X-CSRF-Token", admin.csrfToken)

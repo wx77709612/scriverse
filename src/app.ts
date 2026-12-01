@@ -81,6 +81,8 @@ import { createRequestLoggingMiddleware, sanitizeRequestPath } from "./http-logg
 import { accountReference, logger, sanitizeError } from "./logger.js";
 import { currentRequestActor, runWithRequestActor } from "./request-context.js";
 import { S3BackupManager, type S3BackupManagerOptions } from "./s3-backup.js";
+import { writeLocalBackup } from "./local-backup.js";
+import type { ServerStorageManifest } from "./storage-manifest.js";
 import { APP_VERSION } from "./version.js";
 import { DESKTOP_MINIMUM_VERSION, DESKTOP_SYNC_PROTOCOL, classifyDesktopServerCompatibility, desktopCompatibilityMetadata } from "./desktop-protocol.js";
 import { ReleaseUpdateChecker } from "./release-update.js";
@@ -1086,6 +1088,7 @@ export type RuntimeOptions = {
   chapterAnnotationNoteMaxLength?: number;
   /** 测试与嵌入运行时可替换 S3 客户端及数据库快照来源。 */
   backupOptions?: S3BackupManagerOptions;
+  backupStorageManifest?: ServerStorageManifest;
 };
 
 export type Runtime = {
@@ -3873,6 +3876,45 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   app.patch("/api/platform/ui-settings", (request, response) => {
     data(response, store.updatePlatformUiSettings(parse(platformUiSettingsSchema, request.body)));
   });
+  let localBackupRunning = false;
+  app.post("/api/platform/backups/download", async (request, response) => {
+    parse(z.object({}).strict(), request.body ?? {});
+    if (localBackupRunning) {
+      throw new AppError(409, "BACKUP_ALREADY_RUNNING", "已有整库备份正在生成或下载，请稍后再试");
+    }
+    localBackupRunning = true;
+    const abort = new AbortController();
+    const onClose = () => abort.abort();
+    response.once("close", onClose);
+    let directory: string | undefined;
+    try {
+      directory = mkdtempSync(join(tmpdir(), "scriverse-local-backup-"));
+      const { archivePath, filename } = await writeLocalBackup(directory, {
+        database,
+        masterSecret: options.masterSecret,
+        storageManifest: options.backupStorageManifest,
+        attachments: attachmentStorage,
+        avatars: characterAvatarStorage
+      }, abort.signal);
+      if (response.destroyed) return;
+      response.setHeader("Cache-Control", "no-store");
+      await new Promise<void>((resolveDownload, rejectDownload) => {
+        response.download(archivePath, filename, { cacheControl: false, acceptRanges: false }, (error) => {
+          if (error) rejectDownload(error);
+          else resolveDownload();
+        });
+      });
+    } catch (error) {
+      if (!abort.signal.aborted) throw error;
+    } finally {
+      response.off("close", onClose);
+      localBackupRunning = false;
+      if (directory) await rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
+        logger.warn("backup.local_cleanup_failed", { error: sanitizeError(error) });
+      });
+    }
+  });
+
   app.get("/api/platform/backups/encryption", (_request, response) => {
     data(response, backups.getEncryptionState());
   });
