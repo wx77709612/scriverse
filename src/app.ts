@@ -82,6 +82,8 @@ import { accountReference, logger, sanitizeError } from "./logger.js";
 import { currentRequestActor, runWithRequestActor } from "./request-context.js";
 import { S3BackupManager, type S3BackupManagerOptions } from "./s3-backup.js";
 import { writeLocalBackup } from "./local-backup.js";
+import { BackupRestoreError, MAX_BACKUP_ZIP_BYTES } from "./backup-zip-reader.js";
+import { restoreLocalBackup } from "./local-restore.js";
 import type { ServerStorageManifest } from "./storage-manifest.js";
 import { APP_VERSION } from "./version.js";
 import { DESKTOP_MINIMUM_VERSION, DESKTOP_SYNC_PROTOCOL, classifyDesktopServerCompatibility, desktopCompatibilityMetadata } from "./desktop-protocol.js";
@@ -1089,6 +1091,7 @@ export type RuntimeOptions = {
   /** 测试与嵌入运行时可替换 S3 客户端及数据库快照来源。 */
   backupOptions?: S3BackupManagerOptions;
   backupStorageManifest?: ServerStorageManifest;
+  backupRestoreDirectory?: string;
 };
 
 export type Runtime = {
@@ -3912,6 +3915,51 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       if (directory) await rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
         logger.warn("backup.local_cleanup_failed", { error: sanitizeError(error) });
       });
+    }
+  });
+
+  let localRestoreRunning = false;
+  app.post("/api/platform/backups/restore", async (request, response) => {
+    const restoreRoot = options.backupRestoreDirectory;
+    if (!restoreRoot) throw new AppError(503, "BACKUP_RESTORE_UNAVAILABLE", "当前服务未配置还原目录");
+    if (!request.is("multipart/form-data")) {
+      throw new AppError(400, "BACKUP_ZIP_REQUIRED", "请选择叙界的整库备份 ZIP 文件");
+    }
+    if (localRestoreRunning) {
+      throw new AppError(409, "BACKUP_RESTORE_RUNNING", "已有整库备份正在还原，请等待完成");
+    }
+    localRestoreRunning = true;
+    let temporaryDirectory: string | undefined;
+    try {
+      temporaryDirectory = mkdtempSync(join(tmpdir(), "scriverse-restore-upload-"));
+      const uploadBackup = multer({
+        dest: temporaryDirectory,
+        limits: { fileSize: MAX_BACKUP_ZIP_BYTES, files: 1, fields: 0, parts: 2 }
+      }).single("file");
+      await new Promise<void>((resolveUpload, rejectUpload) => {
+        uploadBackup(request, response, (error: unknown) => {
+          if (error) rejectUpload(error);
+          else resolveUpload();
+        });
+      });
+      if (!request.file) throw new AppError(400, "BACKUP_ZIP_REQUIRED", "请选择叙界的整库备份 ZIP 文件");
+      mkdirSync(restoreRoot, { mode: 0o700, recursive: true });
+      const timestamp = new Date().toISOString().replace(/[:.]/gu, "-");
+      const destination = join(restoreRoot, `restore-${timestamp}-${randomUUID().slice(0, 8)}`);
+      const result = await restoreLocalBackup(request.file.path, destination);
+      response.setHeader("Cache-Control", "no-store");
+      data(response, result, 201);
+    } catch (error) {
+      if (error instanceof BackupRestoreError) throw new AppError(400, error.code, error.message);
+      if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+        throw new AppError(413, "BACKUP_ARCHIVE_TOO_LARGE", "备份 ZIP 超过可还原的大小限制");
+      }
+      throw error;
+    } finally {
+      if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true }).catch((error: unknown) => {
+        logger.warn("backup.restore_upload_cleanup_failed", { error: sanitizeError(error) });
+      });
+      localRestoreRunning = false;
     }
   });
 

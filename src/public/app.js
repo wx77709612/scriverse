@@ -8647,6 +8647,29 @@ async function downloadLocalBackup() {
   }
 }
 
+async function restoreLocalBackupFile(input) {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  const button = $("#local-backup-restore");
+  const status = $("#local-backup-restore-status");
+  const body = new FormData();
+  body.append("file", file);
+  button.disabled = true;
+  status.textContent = "正在上传并校验备份…";
+  try {
+    const result = await api("/api/platform/backups/restore", { method: "POST", body, skipOptimisticVersion: true });
+    const versionMessage = result.requiresNewerServer
+      ? `请使用支持数据库版本 ${result.sourceSchemaVersion} 的叙界打开。`
+      : "可将此目录设为服务的数据目录后启动。";
+    status.textContent = `已还原到 ${result.dataDirectory}。${versionMessage}`;
+  } catch (error) {
+    status.textContent = error.message || "还原失败";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderS3BackupEncryption() {
   const presentation = s3BackupEncryptionPresentation(s3BackupEncryption);
   const toggle = $("#s3-backup-encryption-toggle");
@@ -21872,6 +21895,8 @@ $("#work-audit-load-more").addEventListener("click", () => {
 $("#platform-ui-settings-button").addEventListener("click", openPlatformUiSettingsDialog);
 $("#s3-backup-button").addEventListener("click", () => openS3BackupDialog().catch((error) => toast(error.message, "error")));
 $("#local-backup-download").addEventListener("click", () => downloadLocalBackup().catch((error) => toast(error.message, "error")));
+$("#local-backup-restore").addEventListener("click", () => $("#local-backup-restore-file").click());
+$("#local-backup-restore-file").addEventListener("change", (event) => { void restoreLocalBackupFile(event.currentTarget); });
 $("#collaboration-button").addEventListener("click", () => openMembersDialog());
 $("#presence-button").addEventListener("click", () => {
   const panel = $("#presence-panel");

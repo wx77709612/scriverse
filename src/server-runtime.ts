@@ -244,6 +244,7 @@ export async function startLocalServer(options: LocalServerOptions): Promise<Run
       characterAvatarDirectory: join(options.dataDirectory, "character-avatars"),
       masterSecret: loadMasterSecret(join(options.dataDirectory, "master.key"), options.env.AI_NOVEL_MASTER_KEY),
       backupStorageManifest: storageManifest,
+      backupRestoreDirectory: join(options.dataDirectory, "restores"),
       publicPath,
       security,
       disableAiEndpointValidation: options.disableAiEndpointValidation === true,

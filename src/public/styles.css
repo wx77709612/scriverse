@@ -959,6 +959,7 @@ button.usage-calendar-cell:hover, button.usage-calendar-cell:focus-visible { pos
 .s3-backup-encryption-warning p { margin: 3px 0 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
 .s3-backup-overview { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
 .s3-backup-overview h3, .s3-backup-history h3 { margin: 0; font-size: 15px; font-weight: 600; }
+#local-backup-restore-status { overflow-wrap: anywhere; }
 .s3-backup-overview p, .s3-backup-history header p { margin: 4px 0 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
 .s3-backup-overview-actions, .s3-backup-target-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .s3-backup-overview-actions button, .s3-backup-target-actions button, .s3-backup-history header button { min-height: 34px; padding: 7px 11px; font-size: 11px; }
