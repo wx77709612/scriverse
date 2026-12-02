@@ -19,9 +19,12 @@ describe("S3 系统备份界面", () => {
     const helpers = await request(runtime.app).get("/s3-backup-ui.js").expect(200);
 
     expect(page.text).toContain('id="s3-backup-button" class="settings-hub-card hidden"');
-    expect(page.text).toContain("将整个系统的数据库和图片同步到多个目标");
+    expect(page.text).toContain("下载整库备份或同步到 S3");
+    expect(page.text).toContain('id="local-backup-download" class="primary-button" type="button">下载整库备份');
+    expect(page.text).toContain('id="local-backup-restore-file" type="file" accept=".zip,application/zip" hidden');
+    expect(page.text).toContain('id="local-backup-restore-status" role="status"');
     expect(page.text).toContain('id="s3-backup-dialog"');
-    expect(page.text).toContain("备份范围始终是整个 Scriverse 系统，不按作品拆分");
+    expect(page.text).toContain("备份覆盖所有作品、账号和系统配置");
     expect(page.text).toContain('id="s3-backup-encryption-toggle"');
     expect(page.text).toContain('id="s3-backup-encryption-warning"');
     expect(page.text).toContain("请将所有 S3 目标桶设置为私有桶");
@@ -46,7 +49,12 @@ describe("S3 系统备份界面", () => {
     expect(page.text).toContain('id="s3-backup-runs"');
     expect(page.text).toContain('/styles.css?v=20260816-task-scope-volume-collapse-v2');
     expect(page.text).toContain('/app.js?v=20260816-extended-thinking-effort-v1');
+    expect(page.text).toContain('&feature=local-system-backup-v1');
+    expect(page.text).toMatch(/href="\/styles\.css\?[^"]+&feature=local-system-restore-v1"/u);
+    expect(page.text).toMatch(/src="\/app\.js\?[^"]+&feature=local-system-restore-v1"/u);
 
+    expect(application.text).toContain('fetch("/api/platform/backups/download"');
+    expect(application.text).toContain('api("/api/platform/backups/restore", { method: "POST", body');
     expect(application.text).toContain('/s3-backup-ui.js?v=20260810-backup-encryption-v1');
     expect(application.text).toContain('api("/api/platform/backups/encryption")');
     expect(application.text).toContain('api("/api/platform/backups/encryption/confirm"');

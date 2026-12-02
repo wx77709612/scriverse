@@ -488,6 +488,8 @@ function helpText(): string {
 
 本地服务：
   scriverse serve [--host <host>] [--port <port>] [--data-dir <path>]
+  scriverse restore <backup.zip> --data-dir <new-path>
+    校验整库备份并恢复到一个尚未创建的数据目录。
 
 默认服务器：
   scriverse connect <url>
@@ -583,6 +585,26 @@ async function execute(parsed: ParsedArguments, dependencies: Required<CliDepend
   if (!group || group === "help" || option(parsed, "help") === "true") {
     assertAllowedOptions(parsed, []);
     emitText(dependencies.stdout, helpText());
+    return;
+  }
+
+  if (group === "restore") {
+    assertAllowedOptions(parsed, ["data-dir"]);
+    assertPositionCount(parsed.positionals, 2);
+    const archivePath = resolve(dependencies.cwd, requiredPosition(parsed.positionals, 1, "备份 ZIP 路径"));
+    const target = option(parsed, "data-dir");
+    if (!target?.trim()) throw new CliError("CLI_DATA_DIRECTORY_REQUIRED", "请使用 --data-dir 指定一个尚未创建的数据目录");
+    const [{ restoreLocalBackup }, { BackupRestoreError }] = await Promise.all([
+      import("./local-restore.js"),
+      import("./backup-zip-reader.js")
+    ]);
+    try {
+      const restored = await restoreLocalBackup(archivePath, resolve(dependencies.cwd, target));
+      emitJson(dependencies.stdout, restored, compact);
+    } catch (error) {
+      if (error instanceof BackupRestoreError) throw new CliError(error.code, error.message);
+      throw error;
+    }
     return;
   }
 

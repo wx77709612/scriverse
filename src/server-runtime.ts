@@ -227,7 +227,7 @@ export async function startLocalServer(options: LocalServerOptions): Promise<Run
   try {
     mkdirSync(options.dataDirectory, { recursive: true, mode: 0o700 });
     chmodSync(options.dataDirectory, 0o700);
-    claimServerDataDirectory(options.dataDirectory, options.databasePath);
+    const storageManifest = claimServerDataDirectory(options.dataDirectory, options.databasePath);
     recordStartupAttempt(options.dataDirectory, options.env);
     security = resolveRuntimeSecurity(options.env);
     warnIfPrivateAiEndpointsEnabled(options.env);
@@ -243,6 +243,8 @@ export async function startLocalServer(options: LocalServerOptions): Promise<Run
       attachmentDirectory: join(options.dataDirectory, "attachments"),
       characterAvatarDirectory: join(options.dataDirectory, "character-avatars"),
       masterSecret: loadMasterSecret(join(options.dataDirectory, "master.key"), options.env.AI_NOVEL_MASTER_KEY),
+      backupStorageManifest: storageManifest,
+      backupRestoreDirectory: join(options.dataDirectory, "restores"),
       publicPath,
       security,
       disableAiEndpointValidation: options.disableAiEndpointValidation === true,

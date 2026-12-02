@@ -8651,6 +8651,59 @@ function s3BackupTargetFailed(target) {
   return Number.isFinite(failedAt) && (!Number.isFinite(succeededAt) || failedAt > succeededAt);
 }
 
+async function downloadLocalBackup() {
+  const button = $("#local-backup-download");
+  button.disabled = true;
+  button.textContent = "正在生成备份…";
+  try {
+    const response = await fetch("/api/platform/backups/download", {
+      method: "POST",
+      headers: { "X-CSRF-Token": state.csrfToken ?? "", Accept: "application/zip" },
+      cache: "no-store"
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw createClientError(payload.error, `备份下载失败：${response.status}`, response.status);
+    }
+    const filename = response.headers.get("Content-Disposition")?.match(/filename="(scriverse-backup-[a-z0-9-]+\.zip)"/iu)?.[1];
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename || "scriverse-backup.zip";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+    toast("整库备份已生成，请查看浏览器下载");
+  } finally {
+    button.disabled = false;
+    button.textContent = "下载整库备份";
+  }
+}
+
+async function restoreLocalBackupFile(input) {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  const button = $("#local-backup-restore");
+  const status = $("#local-backup-restore-status");
+  const body = new FormData();
+  body.append("file", file);
+  button.disabled = true;
+  status.textContent = "正在上传并校验备份…";
+  try {
+    const result = await api("/api/platform/backups/restore", { method: "POST", body, skipOptimisticVersion: true });
+    const versionMessage = result.requiresNewerServer
+      ? `请使用支持数据库版本 ${result.sourceSchemaVersion} 的叙界打开。`
+      : "可将此目录设为服务的数据目录后启动。";
+    status.textContent = `已还原到 ${result.dataDirectory}。${versionMessage}`;
+  } catch (error) {
+    status.textContent = error.message || "还原失败";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderS3BackupEncryption() {
   const presentation = s3BackupEncryptionPresentation(s3BackupEncryption);
   const toggle = $("#s3-backup-encryption-toggle");
@@ -21880,6 +21933,9 @@ $("#work-audit-load-more").addEventListener("click", () => {
 });
 $("#platform-ui-settings-button").addEventListener("click", openPlatformUiSettingsDialog);
 $("#s3-backup-button").addEventListener("click", () => openS3BackupDialog().catch((error) => toast(error.message, "error")));
+$("#local-backup-download").addEventListener("click", () => downloadLocalBackup().catch((error) => toast(error.message, "error")));
+$("#local-backup-restore").addEventListener("click", () => $("#local-backup-restore-file").click());
+$("#local-backup-restore-file").addEventListener("change", (event) => { void restoreLocalBackupFile(event.currentTarget); });
 $("#collaboration-button").addEventListener("click", () => openMembersDialog());
 $("#presence-button").addEventListener("click", () => {
   const panel = $("#presence-panel");
