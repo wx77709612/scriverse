@@ -1,0 +1,14 @@
+{
+  "id": "/mobile-review.html",
+  "name": "叙界正文审核",
+  "short_name": "叙界审核",
+  "lang": "zh-CN",
+  "start_url": "/mobile-review.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f4ed",
+  "theme_color": "#f7f4ed",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

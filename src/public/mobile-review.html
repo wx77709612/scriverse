@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN" class="review-document">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#f7f4ed">
+    <link rel="icon" href="/icon.svg">
+    <link rel="apple-touch-icon" href="/icon.svg">
+    <link rel="manifest" href="/mobile-review.webmanifest?v=1">
+    <link rel="stylesheet" href="/styles.css?v=20261201-mobile-review-v1">
+    <link rel="stylesheet" href="/mobile-review.css?v=1">
+    <title>手机正文审核 · 叙界</title>
+  </head>
+  <body class="mobile-review">
+    <main class="review-page">
+      <header class="review-heading">
+        <h1>正文审核</h1>
+        <p>叙界</p>
+      </header>
+      <div class="review-status">
+        <p id="review-status" role="status">正在连接叙界…</p>
+        <button id="review-retry" class="ghost-button" type="button" hidden>重试</button>
+        <a id="review-login" href="/?mobileReviewLogin=1#view=login" hidden>登录叙界</a>
+      </div>
+      <details id="review-directory" class="review-panel" hidden open>
+        <summary>章节目录</summary>
+        <div class="review-fields">
+          <label>作品<select id="review-work"></select></label>
+          <label>分卷<select id="review-volume" disabled><option>请选择作品</option></select></label>
+          <label>章节<select id="review-chapter" disabled><option>请选择分卷</option></select></label>
+          <button id="review-open" class="primary-button" type="button" disabled>打开章节</button>
+        </div>
+      </details>
+      <section id="review-chapter-view" aria-labelledby="review-title" hidden>
+        <div class="review-toolbar">
+          <div class="review-chapter-heading">
+            <h2 id="review-title" tabindex="-1"></h2>
+            <span id="review-version"></span>
+          </div>
+          <div class="review-actions" id="review-reading-actions">
+            <button id="review-choose-chapter" class="ghost-button" type="button">目录</button>
+            <button id="review-edit" class="ghost-button" type="button" hidden>编辑</button>
+            <button id="review-select-lines" class="ghost-button" type="button" aria-pressed="false" hidden>选段批注</button>
+            <button id="review-annotations" class="ghost-button" type="button" hidden>评论与待办</button>
+          </div>
+          <div class="review-actions" id="review-edit-actions" hidden>
+            <button id="review-stop-edit" class="ghost-button" type="button">退出编辑</button>
+            <button id="review-save" class="primary-button" type="submit" form="review-editor">保存正文</button>
+          </div>
+          <div id="review-selection" class="review-selection review-panel" hidden>
+            <p id="review-selection-label" aria-live="polite"></p>
+            <div class="review-actions">
+              <button id="review-add-note" class="ghost-button" type="button" hidden>添加评论</button>
+              <button id="review-add-todo" class="primary-button" type="button" hidden>添加待办</button>
+            </div>
+          </div>
+        </div>
+        <article id="review-reading" class="review-reading review-panel" aria-label="章节正文"></article>
+        <form id="review-editor" class="review-panel" hidden>
+          <label for="review-content">章节正文</label>
+          <textarea id="review-content" maxlength="2000000" aria-describedby="review-save-status"></textarea>
+          <p id="review-save-status" role="status"></p>
+          <div id="review-edit-conflict" class="review-conflict" hidden>
+            <label for="review-other-content" id="review-other-label">服务器正文</label>
+            <textarea id="review-other-content" readonly></textarea>
+            <button id="review-use-latest" class="ghost-button" type="button">以服务器版本继续编辑</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <dialog id="review-annotation-dialog" class="app-dialog review-dialog" aria-labelledby="review-annotation-title">
+      <form id="review-annotation-form" class="review-dialog-body">
+        <h2 id="review-annotation-title"></h2>
+        <blockquote id="review-quote"></blockquote>
+        <label for="review-note" id="review-note-label">批注内容</label>
+        <textarea id="review-note" rows="4" maxlength="6000" required></textarea>
+        <p id="review-annotation-status" role="status"></p>
+        <div class="review-actions">
+          <button class="ghost-button" type="button" data-close-dialog>关闭</button>
+          <button id="review-annotation-reselect" class="ghost-button" type="button" hidden>查看新版并重新选段</button>
+          <button id="review-post-annotation" class="primary-button" type="submit">添加</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="review-annotation-list-dialog" class="app-dialog review-dialog" aria-labelledby="review-annotation-list-title">
+      <section class="review-dialog-body">
+        <h2 id="review-annotation-list-title">评论与待办</h2>
+        <p id="review-list-status" role="status"></p>
+        <div id="review-annotation-list"></div>
+        <div class="review-actions">
+          <button class="ghost-button" type="button" data-close-dialog>关闭</button>
+          <button id="review-refresh-annotations" class="ghost-button" type="button">刷新</button>
+        </div>
+      </section>
+    </dialog>
+    <script type="module" src="/mobile-review.js?v=1"></script>
+  </body>
+</html>

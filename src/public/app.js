@@ -7330,6 +7330,8 @@ async function loadPlatformUiSettings() {
   }
 }
 
+const mobileReviewLoginRequested = new URLSearchParams(window.location.search).get("mobileReviewLogin") === "1";
+
 async function initializeAuthentication() {
   const route = parsePageRoute(window.location.hash);
   let session;
@@ -7344,8 +7346,12 @@ async function initializeAuthentication() {
   }
   if (!session.authenticated) {
     // 未登录时一律转到登录页路由；登录页本身则保持原样
-    if (route.view !== "login") window.history.replaceState(null, "", serializePageRoute({ view: "login" }));
+    if (route.view !== "login" && !mobileReviewLoginRequested) window.history.replaceState(null, "", serializePageRoute({ view: "login" }));
     showAuth(session.setupRequired, session.registrationOpen === true, session.setupTokenRequired === true, session.registrationMode);
+    return false;
+  }
+  if (mobileReviewLoginRequested) {
+    window.location.replace("/mobile-review.html");
     return false;
   }
   // 已登录却停在登录页路由时，回到书架首页
@@ -21742,6 +21748,10 @@ $("#login-form").addEventListener("submit", async (event) => {
       }
     });
     if (systemRestartDetected) stagePresenceClientIdForRelogin(presenceSessionStorage, presenceClientId);
+    if (mobileReviewLoginRequested) {
+      window.location.replace("/mobile-review.html");
+      return;
+    }
     window.history.replaceState(null, "", serializePageRoute({ view: "shelf" }));
     window.location.reload();
   } catch (error) {
