@@ -4399,21 +4399,22 @@ export class Store {
     })), pagination, total), chapterOptions };
   }
 
-  createChapterAnnotation(chapterId: string, input: { kind: "note" | "todo"; startLine: number; endLine: number; note: string }): Record<string, unknown> {
-    const chapter = this.getChapter(chapterId);
-    const lines = String(chapter.content).replace(/\r\n?/gu, "\n").split("\n");
-    if (input.startLine > lines.length || input.endLine > lines.length) throw new AppError(400, "ANNOTATION_LINE_RANGE_INVALID", "批注行号超出当前正文范围");
-    if (input.endLine - input.startLine >= 20) throw new AppError(400, "ANNOTATION_LINE_RANGE_TOO_LARGE", "一次最多批注 20 行正文");
-    const annotationId = id("chapterAnnotation");
-    const timestamp = now();
-    const actorId = currentRequestActor()?.userId ?? null;
-    const quote = lines.slice(input.startLine - 1, input.endLine).join("\n");
-    const chapterLineIds = parseChapterLineIds(chapter.lineIds, String(chapter.content));
-    if (lines.length <= MAX_CHAPTER_LINE_IDS && chapterLineIds.length !== lines.length) {
-      throw new AppError(409, "CHAPTER_LINE_IDS_MISSING", "正文行身份尚未初始化，请重新保存正文后再添加评论");
-    }
-    const anchorLineIds = chapterLineIds.slice(input.startLine - 1, input.endLine);
-    this.db.transaction(() => {
+  createChapterAnnotation(chapterId: string, input: { kind: "note" | "todo"; startLine: number; endLine: number; note: string; expectedChapterVersionNo?: number }): Record<string, unknown> {
+    return this.db.transaction(() => {
+      const chapter = this.getChapter(chapterId);
+      this.assertExpectedRevision("chapter", chapterId, input.expectedChapterVersionNo, "章节", Number(chapter.versionNo));
+      const lines = String(chapter.content).replace(/\r\n?/gu, "\n").split("\n");
+      if (input.startLine > lines.length || input.endLine > lines.length) throw new AppError(400, "ANNOTATION_LINE_RANGE_INVALID", "批注行号超出当前正文范围");
+      if (input.endLine - input.startLine >= 20) throw new AppError(400, "ANNOTATION_LINE_RANGE_TOO_LARGE", "一次最多批注 20 行正文");
+      const annotationId = id("chapterAnnotation");
+      const timestamp = now();
+      const actorId = currentRequestActor()?.userId ?? null;
+      const quote = lines.slice(input.startLine - 1, input.endLine).join("\n");
+      const chapterLineIds = parseChapterLineIds(chapter.lineIds, String(chapter.content));
+      if (lines.length <= MAX_CHAPTER_LINE_IDS && chapterLineIds.length !== lines.length) {
+        throw new AppError(409, "CHAPTER_LINE_IDS_MISSING", "正文行身份尚未初始化，请重新保存正文后再添加评论");
+      }
+      const anchorLineIds = chapterLineIds.slice(input.startLine - 1, input.endLine);
       this.db.run(
         `INSERT INTO chapter_annotations (id, work_id, chapter_id, kind, start_line, end_line, quote, line_hashes_json, anchor_line_ids_json, note, status, version_no, created_at, updated_at, created_by_user_id, updated_by_user_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, ?, ?)`,
@@ -4435,8 +4436,8 @@ export class Store {
       const annotation = this.getChapterAnnotation(annotationId);
       this.recordChapterAnnotationVersion(annotation, "create", timestamp);
       this.audit(String(chapter.workId), "chapter.annotation.created", "chapter-annotation", annotationId, { kind: input.kind, chapterId, startLine: input.startLine, endLine: input.endLine });
+      return annotation;
     });
-    return this.getChapterAnnotation(annotationId);
   }
 
   findChapterAnnotationDuplicateCandidates(

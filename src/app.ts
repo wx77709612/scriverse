@@ -2840,6 +2840,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       kind: z.enum(["note", "todo"]),
       startLine: z.number().int().positive(),
       endLine: z.number().int().positive(),
+      expectedChapterVersionNo: z.number().int().positive().optional(),
       note: z.string().trim().min(1).max(chapterAnnotationNoteMaxLength)
     }).strict().refine((value) => value.endLine >= value.startLine, { message: "结束行不能早于开始行", path: ["endLine"] }), request.body);
     const chapter = store.getChapter(request.params.chapterId);

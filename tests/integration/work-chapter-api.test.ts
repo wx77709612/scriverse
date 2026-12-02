@@ -435,6 +435,58 @@ describe("作品、导入和章节版本 API", () => {
     ]);
   });
 
+  it("仅为客户端核对过的正文版本创建评论和待办", async () => {
+    const work = runtime.store.createWork({ title: "跨设备审核" });
+    const workId = String(work.id);
+    const volume = runtime.store.createVolume(workId, { title: "第一卷" });
+    const chapter = runtime.store.createChapter(workId, {
+      volumeId: String(volume.id),
+      title: "第一章",
+      content: "原第一段\n原第二段"
+    });
+    const route = `/api/chapters/${chapter.id}`;
+    const client = request(runtime.app);
+    await client.patch(route).send({ content: "新插入段落\n原第一段\n原第二段", expectedVersionNo: 1 }).expect(200);
+
+    for (const kind of ["note", "todo"]) {
+      const input = { kind, startLine: 2, endLine: 2, note: "审核原第二段" };
+      const conflict = await client.post(`${route}/annotations`).send({ ...input, expectedChapterVersionNo: 1 }).expect(409);
+      expect(conflict.body.error.code).toBe("VERSION_CONFLICT");
+      await client.post(`${route}/annotations`).send({ ...input, expectedChapterVersionNo: 0 }).expect(400);
+    }
+    const annotations = await client.get(`${route}/annotations`).expect(200);
+    expect(annotations.body.data).toEqual([]);
+
+    const success = await client.post(`${route}/annotations`).send({
+      kind: "note",
+      startLine: 3,
+      endLine: 3,
+      note: "审核原第二段",
+      expectedChapterVersionNo: 2
+    }).expect(201);
+    expect(success.body.data).toMatchObject({ quote: "原第二段", startLine: 3, endLine: 3 });
+  });
+
+  it("拒绝过期批注时不产生记录或版本", () => {
+    const work = runtime.store.createWork({ title: "批注事务" });
+    const workId = String(work.id);
+    const volume = runtime.store.createVolume(workId, { title: "第一卷" });
+    const chapter = runtime.store.createChapter(workId, {
+      volumeId: String(volume.id), title: "第一章", content: "原第一段\n原第二段"
+    });
+    const chapterId = String(chapter.id);
+    runtime.store.saveChapter(chapterId, { content: "新插入段落\n原第一段\n原第二段" });
+    const input = { kind: "todo" as const, startLine: 2, endLine: 2, note: "审核原第二段" };
+
+    expect(() => runtime.store.createChapterAnnotation(chapterId, { ...input, expectedChapterVersionNo: 1 }))
+      .toThrow(expect.objectContaining({ code: "VERSION_CONFLICT", status: 409 }));
+    expect(runtime.store.listChapterAnnotations(chapterId)).toEqual([]);
+    expect(runtime.database.all("SELECT id FROM chapter_annotation_versions")).toEqual([]);
+    expect(runtime.store.createChapterAnnotation(chapterId, {
+      ...input, startLine: 3, endLine: 3, expectedChapterVersionNo: 2
+    })).toMatchObject({ quote: "原第二段", startLine: 3, endLine: 3 });
+  });
+
   it("正文评论与待办内容默认最长 6000 个字符", async () => {
     const work = await request(runtime.app).post("/api/works").send({ title: "评论文本长度作品" }).expect(201);
     const volume = await request(runtime.app).post(`/api/works/${work.body.data.id}/volumes`).send({ title: "第一卷" }).expect(201);
