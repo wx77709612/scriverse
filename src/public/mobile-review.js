@@ -1,5 +1,5 @@
 import { canReadPermissionModule, canWritePermissionModule } from "/work-permissions.js?v=20260818-annotation-permissions-v1";
-import { reconcileChapterLineIdDraft } from "/chapter-line-id-tracker.js?v=20260829-live-annotation-anchors-v1";
+import { normalizeChapterLineIdDraft, reconcileChapterLineIdDraft } from "/chapter-line-id-tracker.js?v=20260829-live-annotation-anchors-v1";
 import { THEME_STORAGE_KEY, normalizeTheme } from "/theme.js?v=20260713-dark-mode";
 
 const $ = (id) => document.getElementById("review-" + id);
@@ -25,6 +25,9 @@ let paragraphs = new Map();
 let selecting = false;
 let selectedRange = null;
 let editBase = null;
+let editLineIds = [];
+let trackedEditText = "";
+let editInputHint = null;
 let latestChapter = null;
 let saving = false;
 let posting = false;
@@ -212,10 +215,24 @@ function hasUnsavedInput() {
     || Boolean(noteDrafts.note.trim() || noteDrafts.todo.trim());
 }
 
+function loadEditorText(base) {
+  editBase = base;
+  trackedEditText = input.value = lineText(base.content);
+  editLineIds = normalizeChapterLineIdDraft(trackedEditText, base.lineIds);
+  editInputHint = null;
+}
+
+function trackEditorLineIds() {
+  if (input.value !== trackedEditText) {
+    editLineIds = reconcileChapterLineIdDraft(trackedEditText, input.value, editLineIds, editInputHint);
+    trackedEditText = input.value;
+  }
+  editInputHint = null;
+}
+
 function startEdit() {
-  editBase = chapter;
+  loadEditorText(chapter);
   latestChapter = null;
-  input.value = lineText(chapter.content);
   $("save").disabled = false;
   $("edit-conflict").hidden = true;
   $("save-status").textContent = "";
@@ -227,6 +244,9 @@ function startEdit() {
 
 function closeEdit() {
   editBase = null;
+  editLineIds = [];
+  trackedEditText = "";
+  editInputHint = null;
   latestChapter = null;
   input.value = $("other-content").value = "";
   $("edit-actions").hidden = editor.hidden = true;
@@ -243,11 +263,9 @@ async function saveChapter(event) {
   input.readOnly = true;
   $("save-status").textContent = "正在保存正文…";
   try {
+    trackEditorLineIds();
     const body = { content: input.value, expectedVersionNo: editBase.versionNo, source: "manual" };
-    if (input.value !== lineText(editBase.content)) {
-      const lineIds = reconcileChapterLineIdDraft(editBase.content, input.value, editBase.lineIds);
-      if (lineIds.length) body.lineIds = lineIds;
-    }
+    if (input.value !== lineText(editBase.content) && editLineIds.length) body.lineIds = editLineIds;
     const saved = await request(chapterPath(editBase.id), "PATCH", body);
     setChapter(saved);
     closeEdit();
@@ -459,12 +477,15 @@ $("stop-edit").addEventListener("click", () => {
   closeEdit();
 });
 editor.addEventListener("submit", saveChapter);
+input.addEventListener("beforeinput", (event) => {
+  editInputHint = { inputType: event.inputType, selectionStart: input.selectionStart, selectionEnd: input.selectionEnd };
+});
+input.addEventListener("input", trackEditorLineIds);
 $("use-latest").addEventListener("click", () => {
   if (!latestChapter) return;
   const previous = input.value;
-  editBase = latestChapter;
+  loadEditorText(latestChapter);
   latestChapter = null;
-  input.value = lineText(editBase.content);
   $("version").textContent = "v" + editBase.versionNo;
   $("other-label").textContent = "你刚才的输入，可对照复制";
   $("other-content").value = previous;
