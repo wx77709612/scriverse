@@ -63,7 +63,7 @@ describe("编辑器工具栏布局", () => {
     expect(application.text).toContain('/chapter-annotations${parameters.size ? `?${parameters}` : ""}`');
     expect(application.text).toContain('renderModulePagination(pageResult, "comments", "正文评论与待办列表")');
     expect(application.text).toContain('$("#chapter-content").addEventListener("contextmenu"');
-    expect(application.text).toContain('$("#line-citation-annotation-separator").classList.toggle("hidden", !(canAddComment || canAddTodo));');
+    expect(application.text).toContain('$("#line-citation-annotation-separator").classList.toggle("hidden", Boolean(lineButton) || !(canAddComment || canAddTodo));');
     expect(application.text).toContain("value: annotation.note");
     expect(application.text).toContain('"解决评论"');
     expect(application.text).toContain('"删除评论"');

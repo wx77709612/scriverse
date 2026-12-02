@@ -1,4 +1,5 @@
 import { applyChapterDirectoryMove, chapterDirectoryEntry } from "/chapter-directory.js?v=20260921-directory-performance-v1";
+import { legacyMobileReviewPath } from "/mobile-review-route.js?v=2";
 import { buildRelationshipGraph, createGalaxyRenderer, normalizeGalaxyFrameRate, normalizeGalaxyMotionMode, renderRelationshipMindMap } from "/relationship-graph.js?v=20260817-relationship-canvas-scale-v1&feature=galaxy-motion-mode-v3&feature=galaxy-edge-label-threshold-v1&feature=galaxy-detail-wheel-scroll-v1";
 import { formatDateTime, normalizeParagraphSpacing } from "/text-formatting.js?v=20260713-saved-at-seconds";
 import { countProseWords } from "/text-count.js?v=20260906-chapter-word-count-consistency-v1";
@@ -2142,6 +2143,7 @@ let chapterLineVirtualWindow = null;
 let chapterCaretScrollFrame = null;
 let chapterLineSelection = null;
 let chapterLineDrag = null;
+let chapterLineMenuTrigger = null;
 let chapterWhitespaceVisible = true;
 let chapterAutoSaveTimer = null;
 let chapterSaveInFlight = null;
@@ -2590,6 +2592,7 @@ function renderChapterLineNumbers({ targetLineIndex = null } = {}) {
     viewportTop + metrics.clientHeight + overscan
   );
   const numbers = document.createDocumentFragment();
+  const mobileViewport = isMobileViewport();
   for (let index = lineWindow.start; index < lineWindow.end; index += 1) {
     const number = document.createElement("div");
     number.className = "chapter-line-number";
@@ -2599,7 +2602,8 @@ function renderChapterLineNumbers({ targetLineIndex = null } = {}) {
     lineSelect.className = "chapter-line-number-select";
     lineSelect.textContent = String(index + 1);
     lineSelect.setAttribute("aria-label", `选择第 ${index + 1} 行`);
-    lineSelect.tabIndex = -1;
+    if (mobileViewport) lineSelect.setAttribute("aria-haspopup", "menu");
+    lineSelect.tabIndex = mobileViewport ? 0 : -1;
     number.append(lineSelect);
     const annotationCount = chapterAnnotationCounts.get(index + 1) ?? 0;
     if (annotationCount > 0) {
@@ -6296,22 +6300,32 @@ function addChapterAsAiReference(chapterId) {
 
 async function createSelectedLineAnnotation(kind) {
   const permissionModule = kind === "todo" ? "todos" : "comments";
-  if (!state.chapter || !chapterLineSelection || !canWritePermissionModule(state.work, permissionModule)) return;
+  if (chapterEditingLocked() || !chapterLineSelection || !canWritePermissionModule(state.work, permissionModule)) return;
+  const chapter = state.chapter;
   const selection = selectedChapterLinePayload(chapterLineSelection.start, chapterLineSelection.end);
   closeLineCitationMenu();
-  const note = await inputToast(kind === "todo" ? "描述需要后续处理的事项" : `评论第 ${selection.safeStart + 1} 行正文`, {
+  const savedContent = String(chapter.content ?? "").replace(/\r\n?/gu, "\n");
+  if ($("#chapter-content").value !== savedContent) return toast("请先保存正文，再添加行批注", "warning");
+  const first = selection.safeStart + 1;
+  const last = selection.safeEnd + 1;
+  const lineLabel = first === last ? `第 ${first} 行` : `第 ${first}-${last} 行`;
+  const note = await inputToast(kind === "todo" ? `为${lineLabel}记录待办` : `评论${lineLabel}正文`, {
     title: kind === "todo" ? "添加正文待办" : "添加正文评论",
     inputLabel: kind === "todo" ? "待办内容" : "评论内容",
     confirmLabel: "添加",
     maxLength: chapterAnnotationNoteMaxLength
   });
   if (!note) return;
+  if (state.chapter?.id !== chapter.id || state.chapter.versionNo !== chapter.versionNo || $("#chapter-content").value !== savedContent) {
+    return toast("正文已变化，请重新选择要批注的行", "warning");
+  }
   try {
-    await api(`/api/chapters/${encodeURIComponent(state.chapter.id)}/annotations`, {
+    await api(`/api/chapters/${encodeURIComponent(chapter.id)}/annotations`, {
       method: "POST",
-      body: { kind, startLine: selection.safeStart + 1, endLine: selection.safeEnd + 1, note }
+      body: { kind, startLine: first, endLine: last, note, expectedChapterVersionNo: chapter.versionNo }
     });
     toast(kind === "todo" ? "正文待办已添加" : "正文评论已添加");
+    if (state.chapter?.id !== chapter.id) return;
     await loadChapterAnnotationCounts();
     await openChapterAnnotationsDialog(selection.safeStart);
   } catch (error) {
@@ -6461,31 +6475,42 @@ async function openChapterAnnotationsDialog(lineIndex = null) {
   }
 }
 
-function closeLineCitationMenu() {
+function closeLineCitationMenu({ restoreFocus = false } = {}) {
   $("#line-citation-menu").classList.add("hidden");
+  if (restoreFocus) chapterLineMenuTrigger?.focus({ preventScroll: true });
+  chapterLineMenuTrigger = null;
 }
 
-function showLineCitationMenu(event, lineIndex) {
+function showLineCitationMenu(event, lineIndex, lineButton = null) {
   event.preventDefault();
-  if (!chapterLineSelection || lineIndex < chapterLineSelection.start || lineIndex > chapterLineSelection.end) {
-    paintChapterLineSelection(lineIndex, lineIndex);
-    selectChapterLines(lineIndex, lineIndex);
-  }
-  const menu = $("#line-citation-menu");
+  if (chapterEditingLocked()) return;
   const canAddComment = canWritePermissionModule(state.work, "comments");
   const canAddTodo = canWritePermissionModule(state.work, "todos");
+  if (lineButton && !canAddComment && !canAddTodo) return;
+  chapterLineMenuTrigger = lineButton;
+  if (lineButton || !chapterLineSelection || lineIndex < chapterLineSelection.start || lineIndex > chapterLineSelection.end) {
+    paintChapterLineSelection(lineIndex, lineIndex);
+    if (!lineButton) selectChapterLines(lineIndex, lineIndex);
+  }
+  const menu = $("#line-citation-menu");
+  $("#add-line-citation").classList.toggle("hidden", Boolean(lineButton));
   $("#add-line-annotation").classList.toggle("hidden", !canAddComment);
   $("#add-line-todo").classList.toggle("hidden", !canAddTodo);
-  $("#line-citation-annotation-separator").classList.toggle("hidden", !(canAddComment || canAddTodo));
+  $("#line-citation-annotation-separator").classList.toggle("hidden", Boolean(lineButton) || !(canAddComment || canAddTodo));
   const { start, end } = chapterLineSelection;
   $("#line-citation-label").textContent = start === end ? `第 ${start + 1} 行` : `第 ${start + 1}-${end + 1} 行`;
   menu.classList.remove("hidden");
   const rect = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8))}px`;
-  menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - rect.height - 8))}px`;
+  const anchor = lineButton?.getBoundingClientRect();
+  const x = anchor?.right ?? event.clientX;
+  const y = event.detail === 0 && anchor ? anchor.top : event.clientY;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  if (lineButton) menu.querySelector("button:not(.hidden)")?.focus({ preventScroll: true });
 }
 
 function clearChapterLineSelection() {
+  closeLineCitationMenu();
   chapterLineSelection = null;
   $("#chapter-line-numbers-inner")?.querySelectorAll(".is-line-selected").forEach((row) => {
     row.classList.remove("is-line-selected");
@@ -7330,7 +7355,10 @@ async function loadPlatformUiSettings() {
   }
 }
 
-const mobileReviewLoginRequested = new URLSearchParams(window.location.search).get("mobileReviewLogin") === "1";
+const mobileReviewLoginParams = new URLSearchParams(window.location.search);
+const mobileReviewLoginDestination = mobileReviewLoginParams.get("mobileReviewLogin") === "1"
+  ? legacyMobileReviewPath(mobileReviewLoginParams)
+  : null;
 
 async function initializeAuthentication() {
   const route = parsePageRoute(window.location.hash);
@@ -7346,12 +7374,12 @@ async function initializeAuthentication() {
   }
   if (!session.authenticated) {
     // 未登录时一律转到登录页路由；登录页本身则保持原样
-    if (route.view !== "login" && !mobileReviewLoginRequested) window.history.replaceState(null, "", serializePageRoute({ view: "login" }));
+    if (route.view !== "login") window.history.replaceState(null, "", serializePageRoute({ view: "login" }));
     showAuth(session.setupRequired, session.registrationOpen === true, session.setupTokenRequired === true, session.registrationMode);
     return false;
   }
-  if (mobileReviewLoginRequested) {
-    window.location.replace("/mobile-review.html");
+  if (mobileReviewLoginDestination) {
+    window.location.replace(mobileReviewLoginDestination);
     return false;
   }
   // 已登录却停在登录页路由时，回到书架首页
@@ -10816,6 +10844,7 @@ async function loadReadingChapter(chapterId, { scrollRatio = null, pageIndex = n
   const targetPageIndex = pageIndex ?? (saved?.chapterId === target.id ? saved.pageIndex : 0);
   const request = readingRequestGate.begin(target.id);
   readingTargetChapter = target;
+  $("#reader-mobile-review").href = serializePageRoute({ view: "editor", workId: state.work.id, chapterId: target.id });
   readingLoadedChapter = null;
   readingLoading = true;
   readingPageIndex = 0;
@@ -21748,8 +21777,8 @@ $("#login-form").addEventListener("submit", async (event) => {
       }
     });
     if (systemRestartDetected) stagePresenceClientIdForRelogin(presenceSessionStorage, presenceClientId);
-    if (mobileReviewLoginRequested) {
-      window.location.replace("/mobile-review.html");
+    if (mobileReviewLoginDestination) {
+      window.location.replace(mobileReviewLoginDestination);
       return;
     }
     window.history.replaceState(null, "", serializePageRoute({ view: "shelf" }));
@@ -22219,10 +22248,11 @@ $("#chapter-content").addEventListener("select", () => setAiContextMeter(null));
 $("#chapter-content").addEventListener("scroll", syncChapterLineNumberScroll);
 $("#chapter-editor-scroll").addEventListener("scroll", syncChapterLineNumberScroll, { passive: true });
 $("#chapter-content").addEventListener("contextmenu", (event) => {
-  if (!state.chapter) return;
+  if (!state.chapter || isMobileViewport()) return;
   showLineCitationMenu(event, lineIndexAtPointer(event.clientY));
 });
 $("#chapter-line-numbers-inner").addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "touch" || isMobileViewport()) return;
   if (event.target.closest(".chapter-line-annotation-count")) return;
   const row = event.target.closest(".chapter-line-number");
   if (!row || event.button !== 0) return;
@@ -22258,13 +22288,30 @@ $("#chapter-line-numbers-inner").addEventListener("click", (event) => {
   if (!lineSelect) return;
   const lineIndex = Number(lineSelect.closest(".chapter-line-number")?.dataset.lineIndex);
   if (!Number.isInteger(lineIndex)) return;
+  if (event.pointerType === "touch" || isMobileViewport()) {
+    showLineCitationMenu(event, lineIndex, lineSelect);
+    return;
+  }
   paintChapterLineSelection(lineIndex, lineIndex);
   selectChapterLines(lineIndex, lineIndex);
 });
 $("#chapter-line-numbers-inner").addEventListener("contextmenu", (event) => {
   if (event.target.closest(".chapter-line-annotation-count")) return;
   const row = event.target.closest(".chapter-line-number");
-  if (row) showLineCitationMenu(event, Number(row.dataset.lineIndex));
+  if (row) showLineCitationMenu(event, Number(row.dataset.lineIndex), isMobileViewport() ? row.querySelector(".chapter-line-number-select") : null);
+});
+$("#line-citation-menu").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    closeLineCitationMenu({ restoreFocus: true });
+    return;
+  }
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const items = [...event.currentTarget.querySelectorAll("button:not(.hidden)")];
+  const index = items.indexOf(event.target);
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  event.preventDefault();
+  items[(index + step + items.length) % items.length]?.focus();
 });
 $("#add-line-citation").addEventListener("click", addSelectedLinesAsCitation);
 $("#add-line-annotation").addEventListener("click", () => createSelectedLineAnnotation("note"));
