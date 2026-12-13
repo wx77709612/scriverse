@@ -10,4 +10,5 @@ coverage/
 .codex/
 .workbuddy/
 .tmp
+/.project-incubator/checkpoints/
 *.zip
