@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 
@@ -32,10 +32,59 @@ describe('ChatGPT MCP launcher', () => {
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('npm run chatgpt:start');
+    expect(result.stdout).toContain('Builds automatically');
+    expect(result.stdout).not.toContain('-SkipBuild');
     expect(result.stdout).toContain('SCRIVERSE_API_KEY');
     expect(result.stdout).toContain('CONTROL_PLANE_API_KEY');
     expect(result.stdout).toContain('TUNNEL_CLIENT_PATH');
     expect(result.stdout).toContain('SCRIVERSE_PHONE_HTTPS_PORT');
+  });
+
+  test.skipIf(process.platform !== 'win32')('automatically rebuilds for missing output, UI changes, and build input changes', () => {
+    const fixture = mkdtempSync(path.join(projectRoot, '.launcher-build-test-'));
+    try {
+      for (const relative of [
+        'src/public/index.html', 'dist/public/index.html', 'dist/server.js', 'dist/scriverse-mcp-server.js',
+        'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json', 'scripts/copy-public.mjs',
+      ]) {
+        const file = path.join(fixture, relative);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, '');
+      }
+      const invocation = `
+        $ErrorActionPreference = 'Stop'
+        $file = Join-Path (Get-Location).Path 'scripts/start-chatgpt-mcp.ps1'
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+        if ($errors.Count) { throw $errors[0] }
+        $function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-ScriverseBuildRequired' }, $false)
+        . ([scriptblock]::Create($function.Extent.Text))
+        $root = $env:SCRIVERSE_LAUNCHER_TEST_ROOT
+        $old = [DateTime]::UtcNow.AddDays(-2)
+        $built = $old.AddDays(1)
+        Get-ChildItem -LiteralPath $root -Recurse | ForEach-Object { $_.LastWriteTimeUtc = $old }
+        Get-ChildItem -LiteralPath (Join-Path $root 'dist') -File | ForEach-Object { $_.LastWriteTimeUtc = $built }
+        if (Test-ScriverseBuildRequired -ProjectRoot $root) { throw 'A current build should be reused' }
+        $html = Get-Item -LiteralPath (Join-Path $root 'src/public/index.html')
+        $html.LastWriteTimeUtc = $built.AddHours(1)
+        if (-not (Test-ScriverseBuildRequired -ProjectRoot $root)) { throw 'An HTML change should trigger a build' }
+        $html.LastWriteTimeUtc = $old
+        $lock = Get-Item -LiteralPath (Join-Path $root 'package-lock.json')
+        $lock.LastWriteTimeUtc = $built.AddHours(1)
+        if (-not (Test-ScriverseBuildRequired -ProjectRoot $root)) { throw 'A dependency change should trigger a build' }
+        $lock.LastWriteTimeUtc = $old
+        Remove-Item -LiteralPath (Join-Path $root 'dist/public/index.html')
+        if (-not (Test-ScriverseBuildRequired -ProjectRoot $root)) { throw 'Missing UI output should trigger a build' }
+      `;
+      const result = spawnSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(invocation, 'utf16le').toString('base64')], {
+        cwd: projectRoot,
+        env: { ...process.env, SCRIVERSE_LAUNCHER_TEST_ROOT: fixture },
+        encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   test.skipIf(process.platform !== 'win32').each([

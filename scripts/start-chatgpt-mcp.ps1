@@ -1,5 +1,6 @@
 param(
   [switch]$Help,
+  # 兼容已保存的旧启动命令，构建始终由脚本自动判断。
   [switch]$SkipBuild,
   [switch]$DoctorOnly,
   [string]$TunnelClientPath,
@@ -15,7 +16,9 @@ function Show-Help {
     ""
     "Usage:"
     "  npm run chatgpt:start"
-    "  npm run chatgpt:start -- -SkipBuild"
+    "  Builds automatically when the source or build inputs change."
+    ""
+    "Diagnostics:"
     "  npm run chatgpt:start -- -DoctorOnly"
     ""
     "Required .env.local variables:"
@@ -99,6 +102,28 @@ function Test-HttpEndpoint {
   } catch {
     return $false
   }
+}
+
+function Test-ScriverseBuildRequired {
+  param([string]$ProjectRoot)
+
+  if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot "dist\public\index.html") -PathType Leaf)) { return $true }
+  $outputs = @("dist\scriverse-mcp-server.js", "dist\server.js")
+  $outputTimes = foreach ($relativePath in $outputs) {
+    $path = Join-Path $ProjectRoot $relativePath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $true }
+    (Get-Item -LiteralPath $path).LastWriteTimeUtc
+  }
+  $oldestOutput = $outputTimes | Sort-Object | Select-Object -First 1
+  $inputs = @("package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json", "scripts\copy-public.mjs")
+  foreach ($relativePath in $inputs) {
+    $path = Join-Path $ProjectRoot $relativePath
+    if ((Get-Item -LiteralPath $path).LastWriteTimeUtc -gt $oldestOutput) { return $true }
+  }
+  $sourceRoot = Join-Path $ProjectRoot "src"
+  $changedSource = Get-ChildItem -LiteralPath $sourceRoot -Recurse -Force |
+    Where-Object { $_.LastWriteTimeUtc -gt $oldestOutput } | Select-Object -First 1
+  return ($null -ne $changedSource -or (Get-Item -LiteralPath $sourceRoot).LastWriteTimeUtc -gt $oldestOutput)
 }
 
 function Stop-OwnedProcess {
@@ -231,8 +256,6 @@ function Watch-PhoneBackend {
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $envFile = Join-Path $projectRoot ".env.local"
-$mcpEntry = Join-Path $projectRoot "dist\scriverse-mcp-server.js"
-$serverEntry = Join-Path $projectRoot "dist\server.js"
 $ownedServer = $null
 $phoneAccess = $null
 $phoneBackendWatch = $null
@@ -303,27 +326,8 @@ try {
     throw "Tunnel profile '$TunnelProfile' was not found. Set TUNNEL_CLIENT_PROFILE_FILE in .env.local."
   }
 
-  $needsBuild = -not (Test-Path -LiteralPath $mcpEntry -PathType Leaf) -or -not (Test-Path -LiteralPath $serverEntry -PathType Leaf)
-  if (-not $needsBuild -and -not $SkipBuild) {
-    $latestSource = Get-ChildItem -LiteralPath (Join-Path $projectRoot "src") -Recurse -File -Include *.ts,*.js |
-      Sort-Object LastWriteTimeUtc -Descending |
-      Select-Object -First 1
-    $oldestEntryTime = [DateTime]::MinValue
-    $mcpEntryTime = (Get-Item -LiteralPath $mcpEntry).LastWriteTimeUtc
-    $serverEntryTime = (Get-Item -LiteralPath $serverEntry).LastWriteTimeUtc
-    if ($mcpEntryTime -lt $serverEntryTime) {
-      $oldestEntryTime = $mcpEntryTime
-    } else {
-      $oldestEntryTime = $serverEntryTime
-    }
-    $needsBuild = $null -ne $latestSource -and $latestSource.LastWriteTimeUtc -gt $oldestEntryTime
-  }
-
-  if ($needsBuild -and $SkipBuild) {
-    throw "The dist build is missing or stale. Retry without -SkipBuild."
-  }
-  if ($needsBuild) {
-    Write-Host "[1/4] Source changes detected. Building dist..."
+  if (Test-ScriverseBuildRequired -ProjectRoot $projectRoot) {
+    Write-Host "[1/4] Build is missing or out of date. Building dist..."
     Push-Location $projectRoot
     try {
       & npm.cmd run build
