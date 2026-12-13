@@ -15,6 +15,7 @@ import { resolveReleaseCheckIntervalMs, resolveReleaseCheckRetries, resolveRelea
 import { resolveImageUploadLimits } from "./upload-limits.js";
 import { resolveBetaVersionLabel } from "./version.js";
 import { claimServerDataDirectory, STORAGE_MANIFEST_FILENAME } from "./storage-manifest.js";
+import type { PhoneAccess } from "./phone-access.js";
 
 export type LocalServerOptions = {
   host: string;
@@ -22,6 +23,7 @@ export type LocalServerOptions = {
   dataDirectory: string;
   databasePath: string;
   env: NodeJS.ProcessEnv;
+  phoneAccess?: PhoneAccess;
   /** 仅由受信任的本机嵌入端设置，不从 Server 环境变量读取。 */
   disableAiEndpointValidation?: boolean;
 };
@@ -251,6 +253,7 @@ export async function startLocalServer(options: LocalServerOptions): Promise<Run
       disableAiProviderEndpointValidation,
       disableUserAuth: devAuthBypass,
       devAuthBypass,
+      ...(options.phoneAccess ? { phoneAccess: options.phoneAccess } : {}),
       developmentServer: isDevelopmentServer(options.env),
       betaVersionLabel: resolveBetaVersionLabel(options.env),
       releaseCheckIntervalMs: resolveReleaseCheckIntervalMs(options.env.APP_UPDATE_CHECK_INTERVAL_MINUTES),

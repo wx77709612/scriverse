@@ -192,7 +192,7 @@ export function createSecurityHeadersMiddleware(): RequestHandler {
   };
 }
 
-export function createSameOriginMiddleware(): RequestHandler {
+export function createSameOriginMiddleware(requestOrigin?: (request: Request) => string | undefined): RequestHandler {
   return (request, response, next) => {
     if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return next();
     if (request.get("sec-fetch-site") === "cross-site") {
@@ -205,7 +205,7 @@ export function createSameOriginMiddleware(): RequestHandler {
     const host = request.get("host");
     let expectedOrigin = "";
     try {
-      expectedOrigin = new URL(`${request.protocol}://${host}`).origin;
+      expectedOrigin = requestOrigin?.(request) ?? new URL(`${request.protocol}://${host}`).origin;
     } catch {
       logger.warn("security.request.blocked", { control: "same_origin", reason: "invalid_host" });
       response.status(400).json({ error: { code: "INVALID_HOST", message: "请求主机信息无效" } });

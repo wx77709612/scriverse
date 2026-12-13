@@ -378,6 +378,14 @@ export class UserAuthService {
     return { token, session: { id: sessionId, user, csrfToken, expiresAt } };
   }
 
+  createTrustedPhoneSession(userId: string): { token: string; session: AuthSession } {
+    const user = this.getUser(userId);
+    if (user.status !== "active" || user.role !== "admin") {
+      throw new AppError(403, "PHONE_ACCOUNT_UNAVAILABLE", "手机入口绑定的管理员账号不可用");
+    }
+    return this.createSession(userId);
+  }
+
   private createDesktopSession(userId: string, input: {
     desktopId: string;
     profileId: string;
@@ -1140,15 +1148,21 @@ export function clearSessionCookie(response: Response, secure: boolean): void {
   response.clearCookie(SESSION_COOKIE_NAME, { httpOnly: true, sameSite: "lax", secure, path: "/" });
 }
 
+type AuthBypass = boolean | ((request: Request) => boolean);
+
+function bypassesAuth(bypass: AuthBypass | undefined, request: Request): boolean {
+  return typeof bypass === "function" ? bypass(request) : bypass === true;
+}
+
 export function createUserSessionMiddleware(
   auth: UserAuthService,
-  disabledOrOptions: boolean | { disabled?: boolean; resolveBypassUser?: () => AuthUser | null } = false
+  disabledOrOptions: boolean | { disabled?: AuthBypass; resolveBypassUser?: () => AuthUser | null } = false
 ): RequestHandler {
   const options = typeof disabledOrOptions === "boolean"
     ? { disabled: disabledOrOptions }
     : disabledOrOptions;
   return (request, response, next) => {
-    if (options.disabled) {
+    if (bypassesAuth(options.disabled, request)) {
       const bypassUser = options.resolveBypassUser?.() ?? null;
       if (bypassUser) {
         request.authUser = bypassUser;
@@ -1256,9 +1270,9 @@ const cliApiRules: Array<{ methods: string[]; path: RegExp }> = [
   { methods: ["POST"], path: /^\/api\/works\/[^/]+\/ai\/write-plans\/[^/]+\/(?:confirm|reject|undo)$/u }
 ];
 
-export function createCliApiScopeMiddleware(disabled = false): RequestHandler {
+export function createCliApiScopeMiddleware(disabled: AuthBypass = false): RequestHandler {
   return (request, response, next) => {
-    if (disabled || request.authMethod !== "api-key") return next();
+    if (bypassesAuth(disabled, request) || request.authMethod !== "api-key") return next();
     const path = normalizeApiPath(request.path);
     if (cliApiRules.some((rule) => rule.methods.includes(request.method) && rule.path.test(path))) return next();
     logger.warn("auth.request.rejected", { reason: "cli_scope_denied", method: request.method, path: sanitizeRequestPath(request.path) });
@@ -1575,13 +1589,13 @@ export function workModuleRequirements(request: Request, write: boolean, annotat
   return { ownerOnly: true };
 }
 
-export function createWorkAuthorizationMiddleware(auth: UserAuthService, disabled = false): RequestHandler {
+export function createWorkAuthorizationMiddleware(auth: UserAuthService, disabled: AuthBypass = false): RequestHandler {
   return (request, _response, next) => {
     const path = normalizeApiPath(request.path);
     if (!path.startsWith("/api/") || path.startsWith("/api/auth/") || path === "/api/health") return next();
     const workId = auth.resolveWorkId(request.path);
     if (workId) auth.assertActiveWork(workId);
-    if (disabled) return next();
+    if (bypassesAuth(disabled, request)) return next();
     const user = request.authUser;
     if (!user) throw new AppError(401, "AUTH_REQUIRED", "请先登录");
     if (path.startsWith("/api/platform/") || path.startsWith("/api/providers/") || path.startsWith("/api/models/")) {

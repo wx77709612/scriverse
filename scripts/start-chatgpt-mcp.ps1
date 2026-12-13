@@ -11,7 +11,7 @@ $ErrorActionPreference = "Stop"
 
 function Show-Help {
   @(
-    "Start the local Scriverse service and ChatGPT Secure MCP Tunnel."
+    "Start Scriverse, the ChatGPT Secure MCP Tunnel, and configured Tailscale access."
     ""
     "Usage:"
     "  npm run chatgpt:start"
@@ -27,6 +27,8 @@ function Show-Help {
     "  TUNNEL_CLIENT_PATH       Full path to tunnel-client.exe"
     "  TUNNEL_CLIENT_PROFILE    Tunnel Client profile; default: scriverse-local"
     "  TUNNEL_CLIENT_PROFILE_FILE  Full path to the profile YAML file"
+    "  SCRIVERSE_PHONE_HTTPS_PORT  Optional private Tailscale Serve port, e.g. 8444"
+    "  Mobile access is limited to the Tailscale account signed in on this host."
     ""
     "Default Tunnel Client path:"
     "  F:\Tool\Tunnel Client\tunnel-client.exe"
@@ -100,7 +102,7 @@ function Test-HttpEndpoint {
 }
 
 function Stop-OwnedProcess {
-  param([System.Diagnostics.Process]$Process)
+  param([System.Diagnostics.Process]$Process, [string]$Name = "Scriverse")
 
   if ($null -eq $Process) {
     return
@@ -111,7 +113,119 @@ function Stop-OwnedProcess {
       $Process.WaitForExit(5000) | Out-Null
     }
   } catch {
-    Write-Warning "Could not stop the Scriverse process started by this script (PID $($Process.Id)). Check it manually."
+    Write-Warning "Could not stop the $Name process started by this script (PID $($Process.Id)). Check it manually."
+  }
+}
+
+function Read-TailscaleJson {
+  param([string]$TailscalePath, [string[]]$Command)
+
+  $output = & $TailscalePath @Command 2>$null
+  if ($LASTEXITCODE -ne 0) {
+    throw "Could not read Tailscale status. Check that Tailscale is connected and that this Windows account can manage Serve."
+  }
+  return ($output -join "`n" | ConvertFrom-Json)
+}
+
+function Get-ServeConfigurations {
+  param([PSObject]$Config)
+
+  if ($null -eq $Config) { return }
+  $Config
+  $foreground = $Config.PSObject.Properties["Foreground"]
+  if ($null -ne $foreground -and $null -ne $foreground.Value) {
+    $foreground.Value.PSObject.Properties | ForEach-Object { $_.Value }
+  }
+}
+
+function Get-PhoneConfiguration {
+  param([int]$HttpsPort, [int]$BackendPort)
+
+  $tailscalePath = (Get-Command tailscale.exe -ErrorAction Stop).Source
+  $status = Read-TailscaleJson -TailscalePath $tailscalePath -Command @("status", "--json")
+  $dnsName = if ($status.BackendState -eq "Running") { ([string]$status.Self.DNSName).TrimEnd('.') }
+  if ($dnsName -notmatch '^[a-z0-9][a-z0-9.-]*\.ts\.net$') {
+    throw "Connect Tailscale before starting Scriverse phone access."
+  }
+  $owner = $status.User.PSObject.Properties[[string]$status.Self.UserID]
+  if ($null -eq $owner -or [string]::IsNullOrWhiteSpace($owner.Value.LoginName)) {
+    throw "Tailscale did not report the signed-in account for this host."
+  }
+  return @{
+    port = $BackendPort
+    origin = "https://${dnsName}:$HttpsPort"
+    login = $owner.Value.LoginName
+    username = "Xenia"
+  }
+}
+
+function Start-PhoneAccess {
+  param([hashtable]$PhoneConfiguration, [string]$LogDirectory)
+
+  $BaseUrl = "http://127.0.0.1:$($PhoneConfiguration.port)"
+  $curlPath = (Get-Command curl.exe -ErrorAction Stop).Source
+  $probe = & $curlPath --noproxy '*' --silent --max-time 3 "$BaseUrl/api/health"
+  if ($LASTEXITCODE -ne 0 -or ($probe | ConvertFrom-Json).error.code -ne 'PHONE_ACCESS_DENIED') {
+    throw "The protected Scriverse phone listener did not return its authorization check."
+  }
+  $tailscalePath = (Get-Command tailscale.exe -ErrorAction Stop).Source
+  $publicUri = [Uri]$PhoneConfiguration.origin
+  $HttpsPort = $publicUri.Port
+  $endpoint = $publicUri.Authority
+  $config = Read-TailscaleJson -TailscalePath $tailscalePath -Command @("serve", "status", "--json")
+  foreach ($entry in (Get-ServeConfigurations -Config $config)) {
+    foreach ($section in @("TCP", "Web", "AllowFunnel")) {
+      $mappings = $entry.PSObject.Properties[$section]
+      if ($null -ne $mappings -and $null -ne $mappings.Value -and ($mappings.Value.PSObject.Properties.Name -match "(^|:)$HttpsPort$")) {
+        throw "Tailscale port $HttpsPort already has a mapping. Select an unused SCRIVERSE_PHONE_HTTPS_PORT."
+      }
+    }
+  }
+
+  $phoneErrorLog = Join-Path $LogDirectory "phone-serve.stderr.log"
+  $proxyOptions = @{
+    FilePath = $tailscalePath
+    ArgumentList = @("serve", "--https=$HttpsPort", $BaseUrl)
+    PassThru = $true
+    WindowStyle = "Hidden"
+    RedirectStandardOutput = Join-Path $LogDirectory "phone-serve.stdout.log"
+    RedirectStandardError = $phoneErrorLog
+  }
+  $proxy = Start-Process @proxyOptions
+  try {
+    for ($attempt = 0; $attempt -lt 30; $attempt += 1) {
+      if ($proxy.HasExited) { throw "Tailscale Serve stopped. See $phoneErrorLog." }
+      $currentConfig = Read-TailscaleJson -TailscalePath $tailscalePath -Command @("serve", "status", "--json")
+      foreach ($entry in (Get-ServeConfigurations -Config $currentConfig)) {
+        $web = $entry.PSObject.Properties["Web"]
+        if ($null -eq $web -or $null -eq $web.Value) { continue }
+        $mapping = $web.Value.PSObject.Properties[$endpoint]
+        if ($null -eq $mapping) { continue }
+        $rootHandler = $mapping.Value.Handlers.PSObject.Properties["/"]
+        if ($null -ne $rootHandler -and ([string]$rootHandler.Value.Proxy).TrimEnd('/') -eq $BaseUrl) {
+          return @{ Process = $proxy; Url = "https://$endpoint/" }
+        }
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    throw "The private phone route did not become ready. See $phoneErrorLog."
+  } catch {
+    Stop-OwnedProcess -Process $proxy -Name "Tailscale Serve"
+    throw
+  }
+}
+
+function Watch-PhoneBackend {
+  param([System.Diagnostics.Process]$Backend, [System.Diagnostics.Process]$Proxy)
+
+  Start-Job -ArgumentList @($Backend.Id, $Backend.StartTime, $Proxy.Id, $Proxy.StartTime) -ScriptBlock {
+    param($BackendId, $BackendStarted, $ProxyId, $ProxyStarted)
+
+    $proxy = Get-Process -Id $ProxyId -ErrorAction SilentlyContinue
+    if ($null -eq $proxy -or $proxy.StartTime -ne $ProxyStarted) { return }
+    $backend = Get-Process -Id $BackendId -ErrorAction SilentlyContinue
+    if ($null -ne $backend -and $backend.StartTime -eq $BackendStarted) { $backend.WaitForExit() }
+    if (-not $proxy.HasExited) { $proxy.Kill() }
   }
 }
 
@@ -120,6 +234,8 @@ $envFile = Join-Path $projectRoot ".env.local"
 $mcpEntry = Join-Path $projectRoot "dist\scriverse-mcp-server.js"
 $serverEntry = Join-Path $projectRoot "dist\server.js"
 $ownedServer = $null
+$phoneAccess = $null
+$phoneBackendWatch = $null
 
 try {
   Import-DotEnvFile -Path $envFile
@@ -127,6 +243,27 @@ try {
   $scriverseBaseUrl = (Get-RequiredEnvironmentValue -Name "SCRIVERSE_BASE_URL").TrimEnd("/")
   Get-RequiredEnvironmentValue -Name "SCRIVERSE_API_KEY" | Out-Null
   Get-RequiredEnvironmentValue -Name "CONTROL_PLANE_API_KEY" | Out-Null
+
+  $phonePort = 0
+  $phoneConfiguration = $null
+  Remove-Item Env:SCRIVERSE_PHONE_ACCESS -ErrorAction SilentlyContinue
+  $phonePortSetting = [Environment]::GetEnvironmentVariable("SCRIVERSE_PHONE_HTTPS_PORT", "Process")
+  if (-not $DoctorOnly -and -not [string]::IsNullOrWhiteSpace($phonePortSetting)) {
+    if (-not [int]::TryParse($phonePortSetting, [ref]$phonePort) -or $phonePort -lt 1 -or $phonePort -gt 65535) {
+      throw "SCRIVERSE_PHONE_HTTPS_PORT must be between 1 and 65535."
+    }
+    $phoneBaseUri = [Uri]$scriverseBaseUrl
+    $phoneBackendPort = 13220
+    if ($phoneBaseUri.Scheme -ne "http" -or $phoneBaseUri.Host -ne "127.0.0.1" -or $phoneBaseUri.AbsolutePath -ne "/" -or $phoneBaseUri.Query -or $phoneBaseUri.Fragment -or $phoneBaseUri.UserInfo -or $phoneBaseUri.Port -in @($phonePort, $phoneBackendPort) -or $phonePort -in @(443, $phoneBackendPort)) {
+      throw "Phone access requires SCRIVERSE_BASE_URL to be an HTTP loopback origin on a different port."
+    }
+    try {
+      $phoneConfiguration = Get-PhoneConfiguration -HttpsPort $phonePort -BackendPort $phoneBackendPort
+      $env:SCRIVERSE_PHONE_ACCESS = $phoneConfiguration | ConvertTo-Json -Compress
+    } catch {
+      Write-Warning "Phone access was not enabled: $($_.Exception.Message)"
+    }
+  }
 
   if ([string]::IsNullOrWhiteSpace($TunnelClientPath)) {
     $TunnelClientPath = [Environment]::GetEnvironmentVariable("TUNNEL_CLIENT_PATH", "Process")
@@ -201,6 +338,7 @@ try {
   }
 
   $healthUrl = "$scriverseBaseUrl/api/health"
+  $logDirectory = Join-Path $projectRoot ".tmp\chatgpt-mcp"
   if (Test-HttpEndpoint -Url $healthUrl) {
     Write-Host "[2/4] Reusing the running Scriverse service."
   } else {
@@ -210,7 +348,6 @@ try {
     }
 
     $nodePath = (Get-Command node.exe -ErrorAction Stop).Source
-    $logDirectory = Join-Path $projectRoot ".tmp\chatgpt-mcp"
     New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
     $stdoutLog = Join-Path $logDirectory "scriverse-server.stdout.log"
     $stderrLog = Join-Path $logDirectory "scriverse-server.stderr.log"
@@ -258,6 +395,17 @@ try {
     exit 0
   }
 
+  if ($null -ne $phoneConfiguration) {
+    try {
+      if ($null -eq $ownedServer) { throw "This command reused an existing Scriverse process. Stop that instance and run this same command to start Scriverse with phone access." }
+      $phoneAccess = Start-PhoneAccess -PhoneConfiguration $phoneConfiguration -LogDirectory $logDirectory
+      $phoneBackendWatch = Watch-PhoneBackend -Backend $ownedServer -Proxy $phoneAccess.Process
+      Write-Host "      Scriverse on authorized mobile devices: $($phoneAccess.Url)"
+    } catch {
+      if ($null -ne $phoneAccess) { Stop-OwnedProcess -Process $phoneAccess.Process -Name "Tailscale Serve" }
+      Write-Warning "Phone access was not started: $($_.Exception.Message)"
+    }
+  }
   Write-Host "[4/4] Connecting ChatGPT. Keep this window open; press Ctrl+C to stop."
   Write-Host "      After MCP tool changes, refresh the ChatGPT plugin and start a new chat."
   & $TunnelClientPath run --profile-file $tunnelProfileFile
@@ -268,5 +416,7 @@ try {
   Write-Error $_.Exception.Message
   exit 1
 } finally {
+  if ($null -ne $phoneAccess) { Stop-OwnedProcess -Process $phoneAccess.Process -Name "Tailscale Serve" }
+  if ($null -ne $phoneBackendWatch) { Remove-Job -Job $phoneBackendWatch -Force -ErrorAction SilentlyContinue }
   Stop-OwnedProcess -Process $ownedServer
 }

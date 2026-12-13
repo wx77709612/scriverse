@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z, ZodError } from "zod";
+import { isTrustedPhoneRequest, type PhoneAccess } from "./phone-access.js";
 import { AI_PROVIDER_PROTOCOL_OPTIONS, AI_PROVIDER_PROTOCOLS, AI_THINKING_TYPES, MAX_TOKENS_PARAMETERS } from "./ai-protocol.js";
 import { MAX_AI_ANALYSIS_TIMEOUT_SECONDS, MIN_AI_ANALYSIS_TIMEOUT_SECONDS } from "./ai-analysis-timeout.js";
 import { aiConversationExportContentDisposition, exportAiConversationMarkdown } from "./ai-conversation-export.js";
@@ -1062,6 +1063,7 @@ export type RuntimeOptions = {
   /** 显式部署配置：仅不安装 AI 供应商 endpoint validator，远程 MCP 仍保持校验。 */
   disableAiProviderEndpointValidation?: boolean;
   disableUserAuth?: boolean;
+  phoneAccess?: PhoneAccess;
   /** 开发环境专用：使用已有的第一个活动账户进入工作台，不创建会话。 */
   devAuthBypass?: boolean;
   /** 测试用：在验证码接口中回显答案 */
@@ -1584,6 +1586,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   const getDevelopmentUser = (): AuthUser | null => options.devAuthBypass
     ? auth.listUsers().find((user) => user.status === "active") ?? null
     : null;
+  const phoneAccess = options.phoneAccess;
+  const isPhoneRequest = (request: Request): boolean => Boolean(phoneAccess && request.socket.localPort === phoneAccess.port);
+  const bypassUserAuth = (request: Request): boolean => options.disableUserAuth === true && !isPhoneRequest(request);
   const store = new Store(database);
   const idempotentCreate = <T>(
     request: Request,
@@ -1791,6 +1796,21 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   if (trustProxy !== undefined) app.set("trust proxy", trustProxy);
   app.use(createRequestLoggingMiddleware());
   app.use(createSecurityHeadersMiddleware());
+  if (phoneAccess) app.use((request, response, next) => {
+    if (!isPhoneRequest(request)) return next();
+    if (!isTrustedPhoneRequest(request, phoneAccess)) throw new AppError(403, "PHONE_ACCESS_DENIED", "仅允许已授权的 Tailscale 账号访问");
+    const origin = request.get("origin");
+    const createsSession = normalizeApiPath(request.path) === "/api/auth/session";
+    const readsOnly = ["GET", "HEAD", "OPTIONS"].includes(request.method);
+    if ((request.get("sec-fetch-site") === "cross-site" && (createsSession || !readsOnly)) || (origin && origin !== phoneAccess.origin)) {
+      throw new AppError(403, "CROSS_ORIGIN_WRITE_BLOCKED", "已拒绝跨站访问手机入口");
+    }
+    if (auth.hasApiKeyCredential(request) || auth.hasDesktopSessionCredential(request)) {
+      throw new AppError(403, "PHONE_CREDENTIAL_NOT_ALLOWED", "手机入口只接受网页会话");
+    }
+    response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    next();
+  });
 
   app.get("/api/health", (_request, response) => {
     data(response, {
@@ -1815,7 +1835,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   app.use(createAuthenticationRateLimitMiddleware());
   app.use(createCaptchaRateLimitMiddleware());
   app.use(createApiRateLimitMiddleware(options.security?.apiRateLimit, options.security?.apiRateWindowMs));
-  if (options.security?.enforceSameOrigin ?? true) app.use(createSameOriginMiddleware());
+  if (options.security?.enforceSameOrigin ?? true) app.use(createSameOriginMiddleware((request) => isPhoneRequest(request) ? phoneAccess?.origin : undefined));
   app.use("/api/sync/works", express.json({ limit: "3mb" }));
   app.use("/api/works/:workId/desktop-local-ai/runs/:runId/responses", (request, response, next) => {
     const maximumResponseBytes = resolveAiResponseMaxBytes();
@@ -1842,6 +1862,22 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   };
 
   app.get("/api/auth/session", (request, response) => {
+    if (phoneAccess && isPhoneRequest(request)) {
+      const user = auth.listUsers().find((candidate) => candidate.username === phoneAccess.username && candidate.role === "admin" && candidate.status === "active");
+      if (!user) throw new AppError(403, "PHONE_ACCOUNT_UNAVAILABLE", "手机入口绑定的管理员账号不可用");
+      let session = auth.authenticate(request);
+      if (!session || session.user.userId !== user.userId) {
+        const result = auth.createTrustedPhoneSession(user.userId);
+        setSessionCookie(response, result.token, true);
+        session = result.session;
+        runWithRequestActor(session.user, () => store.audit(null, "user.logged-in", "user", user.userId, { source: "tailscale-phone" }));
+      }
+      data(response, {
+        authenticated: true, user: session.user, csrfToken: session.csrfToken, bootId,
+        setupRequired: false, setupTokenRequired: false, registrationMode: "disabled", registrationOpen: false, inviteRequired: false
+      });
+      return;
+    }
     const desktopSession = auth.authenticateDesktop(request);
     const session = desktopSession ? null : auth.authenticate(request);
     const setupRequired = !auth.hasUsers();
@@ -1877,7 +1913,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, captcha.create());
   });
   app.post("/api/auth/register", (request, response) => {
-    if (!registrationEnabled) {
+    if (isPhoneRequest(request) || !registrationEnabled) {
       throw new AppError(403, "REGISTRATION_DISABLED", "当前部署已关闭新用户注册");
     }
     const input = parse(registrationSchema, request.body);
@@ -1900,6 +1936,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, { user: result.session.user, csrfToken: result.session.csrfToken }, 201);
   });
   app.post("/api/auth/login", (request, response) => {
+    if (isPhoneRequest(request)) throw new AppError(403, "PHONE_CREDENTIAL_NOT_ALLOWED", "手机入口通过 Tailscale 身份自动登录");
     const input = parse(loginSchema, request.body);
     captcha.consume(input.captchaId, input.captchaAnswer);
     const result = auth.login(input.username, input.password);
@@ -1909,6 +1946,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, { user: result.session.user, csrfToken: result.session.csrfToken });
   });
   app.post("/api/desktop/auth/login", (request, response) => {
+    if (isPhoneRequest(request)) throw new AppError(403, "PHONE_CREDENTIAL_NOT_ALLOWED", "手机入口只接受网页会话");
     const input = parse(desktopLoginSchema, request.body);
     assertDesktopClientVersion(input.clientVersion);
     captcha.consume(input.captchaId, input.captchaAnswer);
@@ -1924,7 +1962,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, { token: result.token, expiresAt: result.session.expiresAt, user: result.session.user });
   });
   app.post("/api/desktop/auth/register", (request, response) => {
-    if (!registrationEnabled) {
+    if (isPhoneRequest(request) || !registrationEnabled) {
       throw new AppError(403, "REGISTRATION_DISABLED", "当前部署已关闭新用户注册");
     }
     const input = parse(desktopRegistrationSchema, request.body);
@@ -1953,13 +1991,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, { token: result.token, expiresAt: result.session.expiresAt, user: result.session.user }, 201);
   });
   app.use(createUserSessionMiddleware(auth, {
-    disabled: options.disableUserAuth === true,
+    disabled: bypassUserAuth,
     resolveBypassUser: getDevelopmentUser
   }));
   app.use(createUploadRateLimitMiddleware());
   app.use(createExpensiveApiRateLimitMiddleware());
-  app.use(createCliApiScopeMiddleware(options.disableUserAuth));
-  app.use(createWorkAuthorizationMiddleware(auth, options.disableUserAuth));
+  app.use(createCliApiScopeMiddleware(bypassUserAuth));
+  app.use(createWorkAuthorizationMiddleware(auth, bypassUserAuth));
   app.get("/api/cli/session", (request, response) => {
     if (!request.authUser || request.authMethod !== "api-key") throw new AppError(401, "API_KEY_REQUIRED", "请使用 API Key 登录");
     data(response, { authenticated: true, user: request.authUser, apiKeyPrefix: request.authApiKey?.prefix ?? null });
@@ -5111,13 +5149,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     // index.html 按登录态动态下发：未登录时注入 login-route 类，首帧直接渲染登录页；
     // 已登录时保持骨架屏，由前端恢复会话后进入工作台，避免两种闪烁。
     const sendIndexHtml = (request: Request, response: Response) => {
-      const authenticated = options.disableUserAuth === true || auth.authenticate(request) !== null;
+      const authenticated = bypassUserAuth(request) || auth.authenticate(request) !== null;
       let html = injectModulePreloads(
         readFileSync(join(publicPath, "index.html"), "utf8"),
         publicApplicationModuleImports
       );
       if (!authenticated) html = html.replace('<html lang="zh-CN">', '<html lang="zh-CN" class="login-route">');
-      if (options.disableUserAuth === true) {
+      if (bypassUserAuth(request)) {
         html = html.replace('<html lang="zh-CN">', '<html lang="zh-CN" class="dev-auth-bypass">');
         html = html.replace('<body class="auth-pending">', '<body>');
         html = html.replace('id="auth-view" class="auth-view"', 'id="auth-view" class="auth-view hidden"');
