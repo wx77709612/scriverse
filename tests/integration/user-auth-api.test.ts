@@ -1892,6 +1892,17 @@ describe("用户、作品权限与操作者追踪 API", () => {
       .expect(403);
     expect(ownCommentDeleteDenied.body.error.code).toBe("WORK_MODULE_WRITE_DENIED");
 
+    const bulkPath = `/api/chapters/${chapterId}/annotations/bulk`;
+    await request(runtime.app).post(bulkPath).send({ action: "clear-comments" }).expect(401);
+    await owner.agent.post(bulkPath).send({ action: "clear-comments" }).expect(403);
+    await collaborator.agent.post(bulkPath).set("X-CSRF-Token", collaborator.csrfToken).send({ action: "clear-comments" }).expect(403);
+    await collaborator.agent.post(bulkPath).set("X-CSRF-Token", collaborator.csrfToken).send({ action: "clear-todos" }).expect(403);
+    const outsider = await register(runtime, "annotation_bulk_outsider");
+    await outsider.agent.post(bulkPath).set("X-CSRF-Token", outsider.csrfToken).send({ action: "clear-todos" }).expect(403);
+    await owner.agent.post(bulkPath).set("X-CSRF-Token", owner.csrfToken).send({ action: "delete-all" }).expect(400);
+    await owner.agent.post(bulkPath).set("X-CSRF-Token", owner.csrfToken)
+      .send({ action: "clear-todos", createdByUserId: collaborator.user.userId }).expect(400);
+
     const addOnly = { ...commentOnly, todos: "write" };
     await owner.agent.patch(`/api/works/${workId}/members/${collaborator.user.userId}`)
       .set("X-CSRF-Token", owner.csrfToken)
@@ -1929,6 +1940,22 @@ describe("用户、作品权限与操作者追踪 API", () => {
       .set("X-CSRF-Token", collaborator.csrfToken)
       .send({ expectedVersionNo: collaboratorTodo.body.data.versionNo + 1 })
       .expect(204);
+
+    const ownBulkTodo = await collaborator.agent.post(`/api/chapters/${chapterId}/annotations`)
+      .set("X-CSRF-Token", collaborator.csrfToken)
+      .send({ kind: "todo", startLine: 1, endLine: 1, note: "协作者批量待办" })
+      .expect(201);
+    const collaboratorBulk = (action: string) => collaborator.agent.post(bulkPath)
+      .set("X-CSRF-Token", collaborator.csrfToken).send({ action });
+    expect((await collaboratorBulk("complete-todos").expect(200)).body.data).toEqual({ count: 1 });
+    expect(runtime.store.getChapterAnnotation(ownBulkTodo.body.data.id)).toMatchObject({ status: "resolved" });
+    expect(runtime.store.getChapterAnnotation(ownerTodo.body.data.id)).toMatchObject({ status: "open", versionNo: 1 });
+    expect((await collaboratorBulk("clear-todos").expect(200)).body.data).toEqual({ count: 1 });
+    expect(runtime.store.getChapterAnnotation(ownerTodo.body.data.id)).toMatchObject({ status: "open", versionNo: 1 });
+    expect(runtime.database.all(
+      "SELECT created_by_user_id FROM chapter_annotation_versions WHERE annotation_id = ? ORDER BY version_no",
+      ownBulkTodo.body.data.id
+    )).toEqual(Array.from({ length: 3 }, () => ({ created_by_user_id: collaborator.user.userId })));
 
     await owner.agent.patch(`/api/works/${workId}/members/${collaborator.user.userId}`)
       .set("X-CSRF-Token", owner.csrfToken)

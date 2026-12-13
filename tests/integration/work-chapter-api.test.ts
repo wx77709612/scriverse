@@ -435,6 +435,52 @@ describe("作品、导入和章节版本 API", () => {
     ]);
   });
 
+  it("整章批量完成和清除分别处理待办与评论并保留版本", async () => {
+    const work = runtime.store.createWork({ title: "正文批量操作" });
+    const workId = String(work.id);
+    const volume = runtime.store.createVolume(workId, { title: "第一卷" });
+    const createChapter = (title: string) => String(runtime.store.createChapter(workId, {
+      volumeId: String(volume.id), title, content: "第一行\n第二行"
+    }).id);
+    const chapterId = createChapter("目标章");
+    const otherChapterId = createChapter("其他章");
+    const create = (target: string, kind: "todo" | "note", line: number) => String(runtime.store.createChapterAnnotation(target, {
+      kind, startLine: line, endLine: line, note: `${kind}-${line}`
+    }).id);
+    const firstTodo = create(chapterId, "todo", 1);
+    const secondTodo = create(chapterId, "todo", 2);
+    const completedTodo = create(chapterId, "todo", 1);
+    runtime.store.updateChapterAnnotation(completedTodo, { status: "resolved" }, 1);
+    const openComment = create(chapterId, "note", 1);
+    const resolvedComment = create(chapterId, "note", 2);
+    runtime.store.updateChapterAnnotation(resolvedComment, { status: "resolved" }, 1);
+    const otherTodo = create(otherChapterId, "todo", 1);
+    const otherComment = create(otherChapterId, "note", 2);
+    const bulk = (action: string) => request(runtime.app).post(`/api/chapters/${chapterId}/annotations/bulk`).send({ action });
+
+    expect((await bulk("complete-todos").expect(200)).body.data).toEqual({ count: 2 });
+    expect((await bulk("complete-todos").expect(200)).body.data).toEqual({ count: 0 });
+    for (const id of [firstTodo, secondTodo, completedTodo]) {
+      expect(runtime.store.getChapterAnnotation(id)).toMatchObject({ status: "resolved", versionNo: 2 });
+    }
+    expect(runtime.store.getChapterAnnotation(openComment)).toMatchObject({ status: "open", versionNo: 1 });
+    expect(runtime.store.listChapterAnnotationCounts(chapterId)).toEqual([{ line: 1, count: 1 }, { line: 2, count: 1 }]);
+
+    expect((await bulk("clear-comments").expect(200)).body.data).toEqual({ count: 2 });
+    expect(runtime.store.listChapterAnnotations(chapterId).map((item) => item.kind)).toEqual(["todo", "todo", "todo"]);
+    expect((await bulk("clear-todos").expect(200)).body.data).toEqual({ count: 3 });
+    expect((await bulk("clear-todos").expect(200)).body.data).toEqual({ count: 0 });
+    expect(runtime.store.listChapterAnnotations(chapterId)).toEqual([]);
+    expect(runtime.store.listChapterAnnotationCounts(chapterId)).toEqual([]);
+    expect(runtime.store.listChapterAnnotations(otherChapterId)).toEqual([
+      expect.objectContaining({ id: otherTodo, status: "open", versionNo: 1 }),
+      expect.objectContaining({ id: otherComment, status: "open", versionNo: 1 })
+    ]);
+    expect(runtime.database.all("SELECT source FROM chapter_annotation_versions WHERE annotation_id = ? ORDER BY version_no", firstTodo))
+      .toEqual([{ source: "create" }, { source: "update" }, { source: "delete" }]);
+    expect(runtime.store.getChapterAnnotation(resolvedComment, true)).toMatchObject({ versionNo: 3, deletedAt: expect.any(String) });
+  });
+
   it("仅为客户端核对过的正文版本创建评论和待办", async () => {
     const work = runtime.store.createWork({ title: "跨设备审核" });
     const workId = String(work.id);

@@ -2861,6 +2861,16 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       () => store.findChapterAnnotationDuplicateCandidates(request.params.chapterId, input)
     );
   });
+  app.post("/api/chapters/:chapterId/annotations/bulk", (request, response) => {
+    const { action } = parse(z.object({
+      action: z.enum(["clear-todos", "clear-comments", "complete-todos"])
+    }).strict(), request.body);
+    const chapter = store.getChapter(request.params.chapterId);
+    const user = request.authUser;
+    const role = user ? auth.workRole(user, String(chapter.workId), request.authMethod !== "api-key") : null;
+    const todoCreatorId = role === "admin" || role === "owner" ? undefined : user?.userId;
+    data(response, store.bulkManageChapterAnnotations(request.params.chapterId, action, todoCreatorId));
+  });
   app.patch("/api/chapter-annotations/:annotationId", (request, response) => {
     const input = parse(z.object({ note: z.string().trim().min(1).max(chapterAnnotationNoteMaxLength).optional(), status: z.enum(["open", "resolved"]).optional(), expectedVersionNo: expectedVersionNoSchema }).strict().refine((value) => value.note !== undefined || value.status !== undefined, { message: "至少需要修改一项" }), request.body);
     const { expectedVersionNo, ...update } = input;

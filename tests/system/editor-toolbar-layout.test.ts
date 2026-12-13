@@ -30,6 +30,10 @@ describe("编辑器工具栏布局", () => {
     expect(page.text).not.toContain('id="chapter-delete-button"');
     expect(page.text).toContain('id="chapter-annotations-button"');
     expect(page.text).toContain('id="chapter-annotations-dialog"');
+    for (const action of ["complete-todos", "clear-todos", "clear-comments"]) {
+      expect(page.text).toContain(`data-annotation-bulk="${action}"`);
+    }
+    expect(page.text).toMatch(/app\.js\?[^"\n]*feature=chapter-annotation-bulk-v1/u);
     expect(page.text).toContain('class="module-nav-secondary hidden" type="button" data-module="comments"');
     expect(page.text).toContain('<span class="nav-label">正文评论</span>');
     expect(page.text).toContain('id="add-line-annotation"');

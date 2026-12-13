@@ -125,6 +125,7 @@ function recycleBinExpiresAt(deletedAt: string): string {
 
 type ChapterType = "正文" | "设定" | "作者的话" | "其他";
 type ChapterAnnotationKind = "note" | "todo";
+export type ChapterAnnotationBulkAction = "clear-todos" | "clear-comments" | "complete-todos";
 type ChapterAnnotationListFilters = {
   chapterId?: string;
   query?: string;
@@ -4497,6 +4498,29 @@ export class Store {
       const deleted = this.getChapterAnnotation(annotationId, true);
       this.recordChapterAnnotationVersion(deleted, "delete", timestamp);
       this.audit(String(deleted.workId), "chapter.annotation.deleted", "chapter-annotation", annotationId, { versionNo: deleted.versionNo, recoverable: true });
+    });
+  }
+
+  bulkManageChapterAnnotations(chapterId: string, action: ChapterAnnotationBulkAction, todoCreatorId?: string): { count: number } {
+    const kind = action === "clear-comments" ? "note" : "todo";
+    const creatorId = kind === "todo" ? todoCreatorId ?? null : null;
+    return this.db.transaction(() => {
+      this.getChapter(chapterId);
+      const annotations = this.db.all<{ id: string; version_no: number }>(
+        `SELECT id, version_no FROM chapter_annotations
+         WHERE chapter_id = ? AND kind = ? AND deleted_at IS NULL
+           AND (? IS NULL OR created_by_user_id = ?)
+           AND (? <> 'complete-todos' OR status = 'open')`,
+        chapterId, kind, creatorId, creatorId, action
+      );
+      for (const annotation of annotations) {
+        if (action === "complete-todos") {
+          this.updateChapterAnnotation(annotation.id, { status: "resolved" }, annotation.version_no);
+        } else {
+          this.deleteChapterAnnotation(annotation.id, annotation.version_no);
+        }
+      }
+      return { count: annotations.length };
     });
   }
 

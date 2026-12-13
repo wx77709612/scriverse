@@ -312,6 +312,9 @@ let systemRestartDetected = false;
 let chapterAnnotations = [];
 let chapterAnnotationCounts = new Map();
 let chapterAnnotationsLineIndex = null;
+let chapterAnnotationsRequestId = 0;
+let chapterAnnotationCountsRequestId = 0;
+let chapterAnnotationBulkPending = false;
 let workAuditRecords = [];
 let workAuditNextPage = null;
 let adminAiConversationRecords = [];
@@ -6429,14 +6432,66 @@ function renderChapterAnnotations() {
   });
 }
 
+function updateChapterAnnotationBulkButtons() {
+  const allTodos = ["admin", "owner"].includes(state.work?.accessRole);
+  for (const button of $("#chapter-annotations-dialog").querySelectorAll("[data-annotation-bulk]")) {
+    const action = button.dataset.annotationBulk;
+    const comments = action === "clear-comments";
+    button.classList.toggle("hidden", comments
+      ? !canReadPermissionModule(state.work, "comments") || !canEditProse()
+      : !canWritePermissionModule(state.work, "todos"));
+    button.disabled = chapterAnnotationBulkPending;
+    if (!comments) {
+      const scope = allTodos ? "本章" : "本章我的";
+      button.textContent = `${action === "clear-todos" ? "清除" : "完成"}${scope}待办`;
+    }
+  }
+}
+
+async function bulkManageChapterAnnotations(button) {
+  const chapter = state.chapter;
+  const dialog = $("#chapter-annotations-dialog");
+  if (!chapter || dialog.dataset.chapterId !== chapter.id || chapterAnnotationBulkPending) return;
+  const action = button.dataset.annotationBulk;
+  const deleting = action !== "complete-todos";
+  const scope = button.textContent;
+  chapterAnnotationBulkPending = true;
+  try {
+    if (deleting && !await confirmToast(`确认${scope}？删除后仍会保留历史版本。`, {
+      title: scope,
+      confirmLabel: "确认清除",
+      parentDialog: dialog
+    })) return;
+    if (!dialog.open || dialog.dataset.chapterId !== chapter.id || state.chapter?.id !== chapter.id) return;
+    updateChapterAnnotationBulkButtons();
+    const { count } = await api(`/api/chapters/${encodeURIComponent(chapter.id)}/annotations/bulk`, {
+      method: "POST",
+      body: { action }
+    });
+    const kind = action === "clear-comments" ? "评论" : "待办";
+    toast(count ? `已${deleting ? "清除" : "完成"} ${count} 条${kind}` : `没有可${deleting ? "清除" : "完成"}的${kind}`);
+    if (state.chapter?.id === chapter.id) await Promise.all([
+      loadChapterAnnotationCounts(chapter.id),
+      dialog.open && dialog.dataset.chapterId === chapter.id && loadChapterAnnotations()
+    ]);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    chapterAnnotationBulkPending = false;
+    updateChapterAnnotationBulkButtons();
+    if (dialog.open && state.chapter?.id === chapter.id && !dialog.contains(document.activeElement)) button.focus();
+  }
+}
+
 async function loadChapterAnnotationCounts(chapterId = state.chapter?.id) {
+  const requestId = ++chapterAnnotationCountsRequestId;
   if (!chapterId || !canReadModule("comments") && !canReadModule("todos")) {
     chapterAnnotationCounts = new Map();
     scheduleChapterLineNumbers();
     return;
   }
   const counts = await api(`/api/chapters/${encodeURIComponent(chapterId)}/annotation-counts`);
-  if (String(state.chapter?.id ?? "") !== String(chapterId)) return;
+  if (requestId !== chapterAnnotationCountsRequestId || String(state.chapter?.id ?? "") !== String(chapterId)) return;
   const savedLineIds = normalizeChapterLineIdDraft(state.chapter.content, state.chapter.lineIds);
   const draftLineIds = syncChapterDraftLineIds($("#chapter-content").value);
   const savedCounts = new Map(
@@ -6451,10 +6506,11 @@ async function loadChapterAnnotationCounts(chapterId = state.chapter?.id) {
 async function loadChapterAnnotations(lineIndex = chapterAnnotationsLineIndex) {
   if (!state.chapter) return;
   const chapterId = state.chapter.id;
+  const requestId = ++chapterAnnotationsRequestId;
   const line = Number.isInteger(lineIndex) && lineIndex >= 0 ? lineIndex + 1 : null;
   const query = line === null ? "" : `?line=${encodeURIComponent(line)}`;
   const annotations = await api(`/api/chapters/${encodeURIComponent(chapterId)}/annotations${query}`);
-  if (String(state.chapter?.id ?? "") !== String(chapterId)) return;
+  if (requestId !== chapterAnnotationsRequestId || String(state.chapter?.id ?? "") !== String(chapterId)) return;
   chapterAnnotationsLineIndex = line === null ? null : line - 1;
   chapterAnnotations = annotations;
   renderChapterAnnotations();
@@ -6462,15 +6518,18 @@ async function loadChapterAnnotations(lineIndex = chapterAnnotationsLineIndex) {
 
 async function openChapterAnnotationsDialog(lineIndex = null) {
   if (!state.chapter) return;
+  const dialog = $("#chapter-annotations-dialog");
+  dialog.dataset.chapterId = state.chapter.id;
   chapterAnnotationsLineIndex = Number.isInteger(lineIndex) && lineIndex >= 0 ? lineIndex : null;
   const lineLabel = chapterAnnotationsLineIndex === null ? "" : `第 ${chapterAnnotationsLineIndex + 1} 行的`;
   $("#chapter-annotations-meta").textContent = `《${state.chapter.title}》${lineLabel}正文评论与待办`;
   $("#chapter-annotations-list").innerHTML = '<p class="entity-history-empty">正在加载评论…</p>';
-  if (!$("#chapter-annotations-dialog").open) $("#chapter-annotations-dialog").showModal();
+  updateChapterAnnotationBulkButtons();
+  if (!dialog.open) dialog.showModal();
   try {
     await loadChapterAnnotations(chapterAnnotationsLineIndex);
   } catch (error) {
-    $("#chapter-annotations-dialog").close();
+    dialog.close();
     toast(error.message, "error");
   }
 }
@@ -6998,7 +7057,7 @@ function invalidateModuleRequestsAfterMutation(path, method) {
   if (path.includes("/timeline")) affected.add("timeline");
   if (path.includes("/outlines") || path.includes("/foreshadows") || path.includes("/foreshadow-reminders")) affected.add("outlines");
   if (path.includes("/relationships")) affected.add("relationships");
-  if (path.includes("/chapter-annotations/") || /\/chapters\/[^/]+\/annotations(?:$|\?)/u.test(path)) affected.add("comments");
+  if (path.includes("/chapter-annotations/") || /\/chapters\/[^/]+\/annotations(?:\/bulk)?(?:$|\?)/u.test(path)) affected.add("comments");
   if (path.includes("/reviews")) affected.add("reviews");
   if (/\/api\/works\/[^/]+\/replace(?:$|\?)/u.test(path)) {
     affected.add("settings");
@@ -7592,7 +7651,7 @@ function restoreToastFocus(previousFocus) {
   else body.setAttribute("tabindex", previousTabIndex);
 }
 
-function confirmToast(message, { title = "请再次确认", confirmLabel = "确认", cancelLabel = "取消" } = {}) {
+function confirmToast(message, { title = "请再次确认", confirmLabel = "确认", cancelLabel = "取消", parentDialog = null } = {}) {
   const previousFocus = document.activeElement;
   const region = $("#toast-region");
   const element = document.createElement("section");
@@ -7617,11 +7676,14 @@ function confirmToast(message, { title = "请再次确认", confirmLabel = "确�
   element.append(heading, description, actions);
   return new Promise((resolve) => {
     const finish = (confirmed) => {
+      parentDialog?.removeEventListener("close", cancelOnClose);
       element.remove();
       if (!region.childElementCount && typeof region.hidePopover === "function" && region.matches(":popover-open")) region.hidePopover();
       restoreToastFocus(previousFocus);
       resolve(confirmed);
     };
+    const cancelOnClose = () => finish(false);
+    parentDialog?.addEventListener("close", cancelOnClose, { once: true });
     cancel.addEventListener("click", () => finish(false), { once: true });
     confirm.addEventListener("click", () => finish(true), { once: true });
     element.addEventListener("keydown", (event) => {
@@ -22375,6 +22437,9 @@ $("#add-line-todo").addEventListener("click", () => createSelectedLineAnnotation
 $("#chapter-annotations-button").addEventListener("click", () => openChapterAnnotationsDialog().catch((error) => toast(error.message, "error")));
 $("#chapter-annotations-close").addEventListener("click", () => $("#chapter-annotations-dialog").close());
 $("#chapter-annotations-done").addEventListener("click", () => $("#chapter-annotations-dialog").close());
+$("#chapter-annotations-dialog").querySelectorAll("[data-annotation-bulk]").forEach((button) => {
+  button.addEventListener("click", () => void bulkManageChapterAnnotations(button));
+});
 $("#chapter-annotations-refresh").addEventListener("click", () => Promise.all([
   loadChapterAnnotationCounts(),
   loadChapterAnnotations(chapterAnnotationsLineIndex)

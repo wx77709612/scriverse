@@ -1404,6 +1404,9 @@ export function workModuleRequirements(request: Request, write: boolean, annotat
   }
   if (/^\/api\/chapters\/[^/]+\/outline$/u.test(pathname)) return direct("outlines");
   if (/^\/api\/chapters\/[^/]+\/annotation-counts$/u.test(pathname)) return { anyRead: ["comments", "todos"] };
+  if (/^\/api\/chapters\/[^/]+\/annotations\/bulk$/u.test(pathname)) {
+    return requestBodyRecord(request).action === "clear-comments" ? { read: ["comments"], write: ["prose"] } : direct("todos");
+  }
   if (/^\/api\/chapters\/[^/]+\/annotations$/u.test(pathname)) {
     return write ? direct(chapterAnnotationPermissionModule(requestBodyRecord(request).kind)) : { anyRead: ["comments", "todos"] };
   }
